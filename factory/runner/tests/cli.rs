@@ -1,0 +1,648 @@
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::{Child, ExitStatus};
+use std::process::{Command, Output, Stdio};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_factory");
+
+struct Fixture {
+    _temp: TempDir,
+    home: PathBuf,
+    config: PathBuf,
+    state: PathBuf,
+    env: HashMap<OsString, OsString>,
+}
+
+struct Repo {
+    path: PathBuf,
+    forge: String,
+    owner: String,
+    name: String,
+}
+
+impl Repo {
+    fn config(&self) -> Value {
+        json!({
+            "codeForge": self.forge,
+            "owner": self.owner,
+            "name": self.name,
+            "path": self.path.to_str().unwrap(),
+        })
+    }
+
+    fn origin(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.name)
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().expect("create isolated test home");
+        let home = dunce::canonicalize(temp.path()).expect("resolve temporary home");
+        #[cfg(not(windows))]
+        let (config, state) = (
+            home.join(".config/open-factory"),
+            home.join(".local/state/open-factory"),
+        );
+        #[cfg(windows)]
+        let (config, state) = (
+            home.join("localappdata/open-factory/config"),
+            home.join("localappdata/open-factory/state"),
+        );
+        fs::create_dir_all(&config).expect("create private config directory");
+        let git_config = home.join(".gitconfig");
+        fs::write(&git_config, "[protocol \"https\"]\n\tallow = never\n")
+            .expect("disable https Git transport");
+
+        let mut env = HashMap::new();
+        if let Some(path) = std::env::var_os("PATH") {
+            env.insert("PATH".into(), path);
+        }
+        for key in ["SYSTEMROOT", "WINDIR"] {
+            if let Some(value) = std::env::var_os(key) {
+                env.insert(key.into(), value);
+            }
+        }
+        env.insert("HOME".into(), home.clone().into_os_string());
+        env.insert("USERPROFILE".into(), home.clone().into_os_string());
+        env.insert(
+            "LOCALAPPDATA".into(),
+            home.join("localappdata").into_os_string(),
+        );
+
+        let fixture = Self {
+            _temp: temp,
+            home,
+            config,
+            state,
+            env,
+        };
+        fixture.set_profile("enterprise");
+        fixture.set_repositories(&[], &[]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fixture.config, fs::Permissions::from_mode(0o700))
+                .expect("set private directory mode");
+        }
+        fixture
+    }
+
+    fn write_private(&self, path: &Path, contents: impl AsRef<[u8]>) {
+        fs::write(path, contents).expect("write isolated configuration");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                .expect("set private file mode");
+        }
+    }
+
+    fn set_profile(&self, profile: &str) {
+        self.write_private(
+            &self.config.join("settings.yaml"),
+            serde_json::to_vec(&json!({"profile": profile})).unwrap(),
+        );
+    }
+
+    fn set_repositories(&self, enterprise: &[Value], experiment: &[Value]) {
+        self.write_private(
+            &self.config.join("repositories.yaml"),
+            serde_json::to_vec(&json!({
+                "enterprise": enterprise,
+                "experiment": experiment,
+            }))
+            .unwrap(),
+        );
+    }
+
+    fn repo(&self, directory: &str, name: &str) -> Repo {
+        let path = self.home.join(directory);
+        fs::create_dir(&path).expect("create local Git fixture");
+        self.git(&path, &["init", "--quiet"]);
+        self.git(
+            &path,
+            &[
+                "-c",
+                "user.name=Factory Test",
+                "-c",
+                "user.email=factory@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                "fixture",
+            ],
+        );
+        let repo = Repo {
+            path,
+            forge: "github".into(),
+            owner: "acme".into(),
+            name: name.into(),
+        };
+        self.git(&repo.path, &["remote", "add", "origin", &repo.origin()]);
+        repo
+    }
+
+    fn git(&self, path: &Path, args: &[&str]) {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(path).args(args);
+        self.prepare(&mut command);
+        let output = command.output().expect("run local Git command");
+        assert!(
+            output.status.success(),
+            "git failed: {}",
+            text(&output.stderr)
+        );
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(BIN);
+        self.prepare(&mut command);
+        command
+    }
+
+    fn prepare(&self, command: &mut Command) {
+        command.env_clear();
+        command.envs(self.env.iter());
+    }
+
+    fn cli<I, S>(&self, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.command().args(args).output().expect("run factory CLI")
+    }
+
+    fn init(&self) {
+        let output = self.cli(["init"]);
+        assert!(
+            output.status.success(),
+            "init failed: {}",
+            text(&output.stderr)
+        );
+    }
+
+    fn start(&self, repo: &Repo, plan_text: &str) -> String {
+        let plan = self.home.join("plan.md");
+        fs::write(&plan, plan_text).expect("write owner supplied plan");
+        let output = self.cli([
+            OsStr::new("start"),
+            repo.path.as_os_str(),
+            OsStr::new("--plan"),
+            plan.as_os_str(),
+        ]);
+        assert!(
+            output.status.success(),
+            "start failed: {}",
+            text(&output.stderr)
+        );
+        let id = String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .next()
+            .expect("start prints run ID first")
+            .to_owned();
+        assert!(uuid::Uuid::parse_str(&id).is_ok(), "invalid run ID: {id}");
+        id
+    }
+
+    fn status(&self, id: Option<&str>) -> Output {
+        match id {
+            Some(id) => self.cli(["status", id]),
+            None => self.cli(["status"]),
+        }
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn init_creates_separate_private_profile_databases() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let enterprise = fixture.state.join("enterprise/runs.sqlite3");
+    let experiment = fixture.state.join("experiment/runs.sqlite3");
+    assert!(enterprise.is_file());
+    assert!(!experiment.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&enterprise).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    fixture.set_profile("experiment");
+    fixture.init();
+    assert!(experiment.is_file());
+    assert_ne!(enterprise, experiment);
+}
+
+#[test]
+fn run_ids_and_status_are_isolated_by_profile() {
+    let fixture = Fixture::new();
+    let enterprise = fixture.repo("enterprise", "enterprise-demo");
+    let experiment = fixture.repo("experiment", "experiment-demo");
+    fixture.set_repositories(&[enterprise.config()], &[experiment.config()]);
+    fixture.init();
+    let enterprise_id = fixture.start(&enterprise, "private enterprise plan");
+
+    fixture.set_profile("experiment");
+    fixture.init();
+    let experiment_id = fixture.start(&experiment, "private experiment plan");
+    assert_ne!(enterprise_id, experiment_id);
+    assert!(!fixture.status(Some(&enterprise_id)).status.success());
+    let status = fixture.status(Some(&experiment_id));
+    assert!(status.status.success(), "{}", text(&status.stderr));
+    assert!(!text(&status.stdout).contains("private experiment plan"));
+}
+
+#[test]
+fn concurrent_starts_persist_distinct_run_ids() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+
+    let children = ["a", "b"].map(|name| {
+        let plan = fixture.home.join(format!("{name}.md"));
+        fs::write(&plan, format!("private concurrent plan {name}")).unwrap();
+        fixture
+            .command()
+            .arg("start")
+            .arg(&repo.path)
+            .arg("--plan")
+            .arg(plan)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    });
+    let ids = children.map(|child| {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let line = text(&output.stdout);
+        let id = line.split_whitespace().next().expect("missing ID");
+        let status = fixture.status(Some(id));
+        assert!(status.status.success(), "{}", text(&status.stderr));
+        assert!(text(&status.stdout).contains("pending"));
+        uuid::Uuid::parse_str(id).unwrap()
+    });
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn bitbucket_accepts_ssh_origins_only_at_the_checkout_root() {
+    let fixture = Fixture::new();
+    let mut repo = fixture.repo("work", "demo");
+    repo.forge = "bitbucket".into();
+    fixture.set_repositories(&[repo.config()], &[]);
+    for url in [
+        "git@ssh.bitbucket.org:acme/demo.git",
+        "ssh://git@bitbucket.org/acme/demo.git",
+    ] {
+        fixture.git(&repo.path, &["remote", "set-url", "origin", url]);
+        fixture.init();
+    }
+    repo.path.push("src");
+    fs::create_dir(&repo.path).unwrap();
+    fixture.set_repositories(&[repo.config()], &[]);
+    assert!(!fixture.cli(["init"]).status.success());
+}
+
+#[test]
+fn start_requires_registered_matching_checkout_and_private_plan() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let unknown = fixture.repo("unknown", "other");
+    let plan = fixture.home.join("plan.md");
+    fs::write(&plan, "private plan").unwrap();
+    let result = fixture.cli([
+        OsStr::new("start"),
+        unknown.path.as_os_str(),
+        OsStr::new("--plan"),
+        plan.as_os_str(),
+    ]);
+    assert!(!result.status.success());
+
+    fixture.git(
+        &repo.path,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/elsewhere/demo.git",
+        ],
+    );
+    let result = fixture.cli([
+        OsStr::new("start"),
+        repo.path.as_os_str(),
+        OsStr::new("--plan"),
+        plan.as_os_str(),
+    ]);
+    assert!(!result.status.success());
+    assert!(fixture.status(None).status.success());
+    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+}
+
+#[test]
+fn status_is_safe_and_non_tty_review_or_pending_revision_is_refused() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let private = "owner-only plan text 73c6f4";
+    let id = fixture.start(&repo, private);
+    let status = fixture.status(Some(&id));
+    assert!(status.status.success(), "{}", text(&status.stderr));
+    assert!(text(&status.stdout).contains("pending"));
+    assert!(!text(&status.stdout).contains(private));
+
+    let mut review = fixture.command();
+    review.args(["review", &id]).stdin(Stdio::piped());
+    let output = review.output().expect("run non-interactive review");
+    assert!(!output.status.success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+
+    let revision = fixture.home.join("revision.md");
+    fs::write(&revision, "new private plan").unwrap();
+    let result = fixture.cli([
+        OsStr::new("revise"),
+        OsStr::new(&id),
+        OsStr::new("--plan"),
+        revision.as_os_str(),
+    ]);
+    assert!(!result.status.success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+}
+
+#[test]
+fn init_rejects_unknown_profile_duplicate_keys_and_cross_profile_reuse() {
+    let fixture = Fixture::new();
+    fixture.set_profile("unknown");
+    assert!(!fixture.cli(["init"]).status.success());
+    fixture.write_private(
+        &fixture.config.join("settings.yaml"),
+        b"profile: enterprise\nprofile: private_value\n",
+    );
+    let output = fixture.cli(["init"]);
+    assert!(!output.status.success());
+    assert!(!text(&output.stderr).contains("private_value"));
+    assert!(!text(&output.stderr).contains(fixture.home.to_str().unwrap()));
+    assert!(!fixture.state.exists());
+
+    let repo = fixture.repo("shared", "shared");
+    fixture.set_profile("enterprise");
+    fixture.set_repositories(&[repo.config()], &[repo.config()]);
+    assert!(!fixture.cli(["init"]).status.success());
+    assert!(!fixture.state.join("enterprise/runs.sqlite3").exists());
+}
+
+#[test]
+fn invalid_plans_and_uninitialised_status_do_not_create_runs() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    assert!(!fixture.status(None).status.success());
+    assert!(!fixture.state.exists());
+    fixture.init();
+    let plan = fixture.home.join("plan.md");
+    let invalid = vec![
+        b" \n".to_vec(),
+        b"hidden\x1b[2J".to_vec(),
+        b"\xff".to_vec(),
+        vec![b'a'; 65537],
+    ];
+    for contents in invalid {
+        fs::write(&plan, contents).unwrap();
+        let result = fixture.cli([
+            OsStr::new("start"),
+            repo.path.as_os_str(),
+            OsStr::new("--plan"),
+            plan.as_os_str(),
+        ]);
+        assert!(!result.status.success());
+    }
+    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+}
+
+#[cfg(unix)]
+#[test]
+fn init_rejects_unsafe_storage_without_touching_symlink_targets() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let fixture = Fixture::new();
+    assert!(!fixture.status(None).status.success());
+    assert!(!fixture.state.exists());
+    let config_parent = fixture.config.parent().unwrap();
+    fs::set_permissions(config_parent, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(!fixture.cli(["init"]).status.success());
+    fs::set_permissions(config_parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+    fs::create_dir_all(fixture.state.parent().unwrap()).unwrap();
+    symlink(&fixture.config, &fixture.state).unwrap();
+    assert!(!fixture.cli(["init"]).status.success());
+    assert!(!fixture.config.join("enterprise").exists());
+}
+
+#[cfg(unix)]
+struct Terminal {
+    child: Child,
+    master: std::fs::File,
+    output: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl Terminal {
+    fn review(fixture: &Fixture, id: &str) -> Self {
+        use nix::pty::openpty;
+        use std::fs::File;
+
+        let pty = openpty(None, None).expect("open pseudo-terminal");
+        let master = File::from(pty.master);
+        let slave = File::from(pty.slave);
+        let mut command = fixture.command();
+        command
+            .args(["review", id])
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        let child = command.spawn().expect("spawn interactive review");
+        let mut terminal = Self {
+            child,
+            master,
+            output: Vec::new(),
+        };
+        terminal.read_prompt();
+        terminal
+    }
+
+    fn read_prompt(&mut self) {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        use std::io::Read;
+        use std::os::fd::AsFd;
+        use std::time::Duration;
+
+        while !self.output.ends_with(b"stop > ") {
+            let mut descriptors = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
+            let timeout = PollTimeout::try_from(Duration::from_secs(5)).unwrap();
+            assert!(
+                poll(&mut descriptors, timeout).expect("poll terminal") > 0,
+                "{}",
+                text(&self.output)
+            );
+            let mut buffer = [0; 8192];
+            let count = self.master.read(&mut buffer).expect("read terminal");
+            assert!(
+                count > 0,
+                "terminal closed before prompt: {}",
+                text(&self.output)
+            );
+            self.output.extend_from_slice(&buffer[..count]);
+        }
+    }
+
+    fn send(&mut self, input: &[u8]) {
+        use std::io::Write;
+        self.master.write_all(input).expect("write terminal input");
+    }
+
+    fn wait(&mut self) -> ExitStatus {
+        use wait_timeout::ChildExt;
+        self.child
+            .wait_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .expect("review timed out")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn tty_review_uses_snapshot_and_rejects_stale_approval() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start(&repo, "First proposal");
+    let plan = fixture.home.join("plan.md");
+    fs::write(&plan, "Updated proposal").unwrap();
+    let mut old = Terminal::review(&fixture, &id);
+    assert!(text(&old.output).contains("First proposal"));
+    assert!(!text(&old.output).contains("Updated proposal"));
+
+    let mut deciding = Terminal::review(&fixture, &id);
+    deciding.send(b"revise\nInclude tests\n");
+    assert!(deciding.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("revision_requested"));
+
+    let revised = fixture.cli([
+        OsStr::new("revise"),
+        OsStr::new(&id),
+        OsStr::new("--plan"),
+        plan.as_os_str(),
+    ]);
+    assert!(revised.status.success(), "{}", text(&revised.stderr));
+    old.send(b"approve\n");
+    assert!(!old.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+
+    let mut approved = Terminal::review(&fixture, &id);
+    assert!(text(&approved.output).contains("Updated proposal"));
+    approved.send(b"approve\n");
+    assert!(approved.wait().success());
+    fixture.init();
+    let status = text(&fixture.status(None).stdout);
+    assert_eq!(status.matches(&id).count(), 1);
+    assert!(status.contains("approved"));
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    let previous: (String, String) = db
+        .query_row(
+            "SELECT state, feedback FROM plans WHERE run_id=? AND revision=1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        previous,
+        ("revision_requested".into(), "Include tests".into())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn tty_review_requires_unchanged_base_and_owner_can_stop() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start(&repo, "proposal");
+
+    let mut interrupted = Terminal::review(&fixture, &id);
+    interrupted.send(b"\x04");
+    assert!(!interrupted.wait().success());
+
+    let mut switched = Terminal::review(&fixture, &id);
+    fixture.set_profile("experiment");
+    switched.send(b"approve\n");
+    assert!(!switched.wait().success());
+    fixture.set_profile("enterprise");
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+
+    let mut stale = Terminal::review(&fixture, &id);
+    fixture.git(
+        &repo.path,
+        &[
+            "-c",
+            "user.name=Factory Test",
+            "-c",
+            "user.email=factory@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "changed base",
+        ],
+    );
+    stale.send(b"approve\n");
+    assert!(!stale.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+
+    let mut stopped = Terminal::review(&fixture, &id);
+    stopped.send(b"stop\n");
+    assert!(stopped.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("stopped"));
+    let plan = fixture.home.join("plan.md");
+    fs::write(&plan, "replacement").unwrap();
+    assert!(
+        !fixture
+            .cli([
+                OsStr::new("revise"),
+                OsStr::new(&id),
+                OsStr::new("--plan"),
+                plan.as_os_str()
+            ])
+            .status
+            .success()
+    );
+}

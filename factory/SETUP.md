@@ -51,7 +51,8 @@ git clone --branch feature/monai-personal-factory https://github.com/MonaiThang/
 
 ### Transfer unpublished commits
 
-On the source computer, check that the branch contains the reviewed setup guide.
+On the source computer, check that the branch contains the reviewed
+runner and setup guide before creating the bundle.
 Bundles include commit messages, author and committer details, and earlier
 file versions. Check the full branch history for private information before
 transfer. Keep the private configuration separate.
@@ -59,7 +60,9 @@ If the bundle already exists, choose a fresh filename on both computers.
 
 ```sh
 git cat-file -e feature/monai-personal-factory:factory/SETUP.md
-git cat-file -e feature/monai-personal-factory:factory/run.py
+git cat-file -e feature/monai-personal-factory:factory/runner/Cargo.toml
+git cat-file -e feature/monai-personal-factory:factory/runner/Cargo.lock
+git cat-file -e feature/monai-personal-factory:factory/runner/src/main.rs
 git bundle create "$HOME/monai-factory.bundle" feature/monai-personal-factory
 ```
 
@@ -430,21 +433,31 @@ for experiments.
 
 ## 6. Verify the setup
 
-From the factory checkout, run `uv --version`. If needed, install
-[uv](https://docs.astral.sh/uv/getting-started/installation/) with the
-owner's approval. The first test run may download Python 3.11 or later
-and the script's dependencies. Confirm approval for any required downloads.
-With a populated cache, use `uv run --offline --script` in place of
-`uv run --script` throughout this step.
+From the factory checkout, check `cargo --version` and `rustc --version`.
+Use [stable Rust](https://rustup.rs/) with 2024 edition support. Cargo
+uses the committed lockfile and compiles the bundled SQLite library.
+Confirm the owner's approval before installing tools or fetching dependencies.
+
+| System | Build prerequisites |
+| --- | --- |
+| macOS | Check `xcode-select -p`. Install the Command Line Tools from step 1 if missing. |
+| Linux and WSL | Check `cc --version`. Install `build-essential` on Debian or Ubuntu, or `gcc` on Fedora. |
+| Native Windows | Use the MSVC Rust toolchain and Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK. |
+
+Check `uv --version` for the separate Warp definition tests. The first
+[uv](https://docs.astral.sh/uv/getting-started/installation/) run may
+download Python 3.11 or later and the test dependencies.
+With populated caches, use `uv run --offline --script` for the definition
+test and add `--offline` to the Cargo command.
 
 ```sh
 uv run --script factory/tests/test_definition.py
-uv run --script factory/tests/test_runner.py
+cargo test --locked --manifest-path factory/runner/Cargo.toml
 git status --short --branch
-git ls-files --error-unmatch factory/SETUP.md factory/run.py
+git ls-files --error-unmatch factory/SETUP.md factory/runner/Cargo.toml factory/runner/Cargo.lock
 ```
 
-Expect `OK` from both suites, a clean working tree and both tracked paths.
+Expect passing results from both suites, a clean working tree and the tracked paths.
 The tests check Warp schema compatibility, profile routes and local plan
 review with disposable repositories. They do not check private settings
 or sign-ins. Report skipped tests. If a suite fails or cannot run,
@@ -466,15 +479,16 @@ On Windows, confirm the inherited access rules in step 3 before continuing.
 The runner checks Unix permissions but cannot verify Windows ACLs.
 
 ```sh
-uv run --script factory/run.py init
-uv run --script factory/run.py status
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- init
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
 Expect the selected profile and the number of verified checkouts.
 The runner creates `runs.sqlite3` under that profile's directory in
 `$state`. Confirm owner-only access on Unix or review the file's ACL on
-Windows. A new database has no runs. Repeating `init` preserves existing
-plans and decisions. Keep all state files outside Git and migration bundles.
+Windows. A new database has no runs. The Rust runner reads the existing
+SQLite format. Repeating `init` preserves plans, revisions and decisions.
+Keep all state files outside Git and migration bundles.
 These checks make no agent calls. Leave [plan review](README.md#review-a-plan-locally)
 to the owner.
 

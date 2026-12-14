@@ -1,7 +1,7 @@
 # Monai's personal software factory
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
-tools. The [local runner](run.py) records plans and terminal decisions in
+tools. The [Rust runner](runner/src/main.rs) records plans and terminal decisions in
 SQLite. It uses an owner-supplied plan for now. It does not call agents,
 create worktrees, edit checkouts, start triggers or spend model credits.
 
@@ -12,9 +12,13 @@ From the factory repository root, initialise the selected profile. Repeat
 roots, origins and base commits without contacting a remote. Existing runs
 are preserved.
 
+Use the latest stable Rust toolchain and a C compiler to build the bundled
+SQLite library. Run Cargo with `--quiet` to keep private command arguments
+out of its build messages.
+
 ```sh
-uv run --script factory/run.py init
-uv run --script factory/run.py status
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- init
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
 Write one proposed change and its acceptance checks in a private UTF-8
@@ -22,7 +26,7 @@ file outside Git. Keep it under 64 KiB and omit credentials. Replace
 `CHECKOUT` with the registered checkout root and `PLAN` with the file path.
 
 ```sh
-uv run --script factory/run.py start "CHECKOUT" --plan "PLAN"
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN"
 ```
 
 Use the first value printed by `start` as `RUN-ID`. To resume later, use
@@ -31,13 +35,13 @@ the saved plan, checkout, base commit and SHA-256 digest. Editing the
 source file leaves the saved revision unchanged.
 
 ```sh
-uv run --script factory/run.py review RUN-ID
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- review RUN-ID
 ```
 
 | Type at the prompt | Result |
 | --- | --- |
 | `approve` | Records approval for this revision and stops. No work starts. |
-| `revise` | Saves your feedback. Submit the next plan with `uv run --script factory/run.py revise RUN-ID --plan "PLAN"` and review it again. |
+| `revise` | Saves your feedback. Submit the next plan with `cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- revise RUN-ID --plan "PLAN"` and review it again. |
 | `stop` | Closes this run. Start a new run to reconsider the change. |
 
 If you leave the prompt without a decision, run `review` again. After
@@ -46,6 +50,21 @@ base changed, start a new run. Each profile uses its own `runs.sqlite3`
 under the [private state directory](SETUP.md#3-prepare-private-settings).
 It contains plaintext plan revisions, paths, decisions and feedback.
 Keep the database and any SQLite side files on this machine.
+
+## Build a standalone executable
+
+Run the release build from the repository root. The resulting executable
+needs Git and your private settings. It runs without Cargo, Python or a
+separate SQLite installation.
+
+```sh
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml
+```
+
+With the default Cargo target directory, run
+`factory/runner/target/release/factory status` on Unix or
+`& .\factory\runner\target\release\factory.exe status` in PowerShell.
+Use the same executable with `init`, `start`, `review` and `revise`.
 
 ## Planned agent workflow
 
@@ -110,11 +129,12 @@ must understand the `local-cli` harness and `x-local` extension. The empty
 `model` delegates selection to that runner. An unresolved profile must
 stop the run. Warp's schemas leave the extension contents to the consumer.
 
-From the repository root, run both suites with [uv](https://docs.astral.sh/uv/).
+From the repository root, run the definition tests with
+[uv](https://docs.astral.sh/uv/) and the runner tests with Cargo.
 
 ```sh
 uv run --script factory/tests/test_definition.py
-uv run --script factory/tests/test_runner.py
+cargo test --locked --manifest-path factory/runner/Cargo.toml
 ```
 
 The tests read the [upstream schemas](../schemas/) from this checkout,
@@ -129,11 +149,11 @@ the rebase. Stop on conflicts and review any upstream schema changes.
 ```sh
 git switch feature/monai-personal-factory
 uv run --script factory/tests/test_definition.py
-uv run --script factory/tests/test_runner.py
+cargo test --locked --manifest-path factory/runner/Cargo.toml
 git fetch --no-tags upstream main
 git rebase upstream/main
 uv run --script factory/tests/test_definition.py
-uv run --script factory/tests/test_runner.py
+cargo test --locked --manifest-path factory/runner/Cargo.toml
 git diff --stat upstream/main...HEAD
 ```
 
