@@ -280,7 +280,7 @@ impl Dispatch {
                 Outcome::Failed => "Implementation failed",
                 _ => "No eligible candidates remain",
             };
-            lines.push(format!("Simulation paused. {reason}. No patch check ran."));
+            lines.push(format!("{reason}. No patch check ran."));
         }
         lines.join("\n")
     }

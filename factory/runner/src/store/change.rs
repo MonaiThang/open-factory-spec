@@ -122,6 +122,13 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open change review storage.")?;
         let mut report = current(&tx, self.profile, plan, tree)?;
+        if report.pause.is_some() {
+            ensure!(
+                outcomes.is_empty(),
+                "No patch is available. Omit reviewer outcomes."
+            );
+            return Ok(report);
+        }
         if let Some(saved) = &report.change {
             ensure!(
                 outcomes.is_empty() || saved.review.attempts.matches(outcomes),
@@ -130,10 +137,7 @@ impl Store {
             return Ok(report);
         }
 
-        let check = report
-            .check
-            .as_ref()
-            .context("Implementation paused. No patch is ready for review.")?;
+        let check = report.check.as_ref().context("Missing patch check.")?;
         let evidence = report
             .evidence
             .as_deref()
@@ -169,7 +173,7 @@ impl Store {
         &mut self,
         plan: &Plan,
         tree: &Prepared,
-        expected: &str,
+        displayed: &Report,
         decision: Decision,
     ) -> Result<String> {
         let tx = self
@@ -177,12 +181,42 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open the change decision.")?;
         let report = current(&tx, self.profile, plan, tree)?;
+        if let Some(pause) = &displayed.pause {
+            ensure!(
+                matches!(decision, Decision::Stop)
+                    && !pause.stopped
+                    && report.pause.as_ref() == Some(pause)
+                    && report.contributors == displayed.contributors,
+                "This implementation decision is stale."
+            );
+            tx.execute_batch(include_str!("../schema.sql"))
+                .context("Cannot initialise implementation stops.")?;
+            let inserted = tx
+                .execute(
+                    "INSERT INTO implementation_stops (run_id, revision, attempts_sha256)
+                     VALUES (?, ?, ?)",
+                    params![plan.id.to_string(), plan.revision, pause.attempts_digest],
+                )
+                .context("Cannot stop the simulated implementation.")?;
+            ensure!(inserted == 1, "The implementation stop was not saved.");
+            tx.commit()
+                .context("Cannot commit the implementation stop.")?;
+            return Ok(format!(
+                "{}  revision {}  simulated implementation stopped",
+                plan.id, plan.revision
+            ));
+        }
+        let expected = &displayed
+            .change
+            .as_ref()
+            .context("Missing displayed review.")?
+            .digest;
         let saved = report
             .change
             .as_ref()
             .context("Missing simulated review.")?;
         ensure!(
-            saved.digest == expected
+            &saved.digest == expected
                 && (saved.state == "pending"
                     || (saved.state == "paused" && matches!(decision, Decision::Stop))),
             "This change review is stale."

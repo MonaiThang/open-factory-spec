@@ -84,8 +84,15 @@ impl Simulation {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub struct PausedImplementation {
+    pub attempts_digest: String,
+    pub stopped: bool,
+}
+
 pub struct Report {
     pub dispatch: Option<Dispatch>,
+    pub pause: Option<PausedImplementation>,
     pub check: Option<Simulation>,
     pub evidence: Option<String>,
     pub change: Option<SavedReview>,
@@ -99,16 +106,26 @@ impl Report {
             .is_some_and(|check| check.exit_code == 0)
     }
 
-    pub fn summary(&self) -> String {
+    pub fn attempt_summary(&self) -> String {
         let attempts = self.dispatch.as_ref().map_or_else(
             || "Earlier simulation. No attempts were recorded.".to_owned(),
             Dispatch::summary,
         );
-        let mut summary = format!(
+        format!(
             "Simulation only. No agent ran.\n{attempts}\n{}",
             self.contributors.summary()
-        );
-        if let Some(check) = &self.check {
+        )
+    }
+
+    pub fn summary(&self) -> String {
+        let mut summary = self.attempt_summary();
+        if let Some(pause) = &self.pause {
+            if pause.stopped {
+                summary.push_str("\nSimulated implementation stopped. This workflow is closed.");
+            } else {
+                summary.push_str("\nSimulated implementation paused. Run review-change with this run ID to stop.");
+            }
+        } else if let Some(check) = &self.check {
             summary.push('\n');
             summary.push_str(&check.summary());
             if let Some(change) = &self.change {

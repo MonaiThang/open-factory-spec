@@ -5,12 +5,29 @@ use sha2::{Digest, Sha256};
 use super::{Plan, Store, has_table};
 use crate::failover::{Contributors, Dispatch};
 use crate::settings::Profile;
-use crate::simulation::{CHECK, Report, Simulation};
+use crate::simulation::{CHECK, PausedImplementation, Report, Simulation};
 use crate::worktree::Prepared;
 
 struct History {
     current: Option<(Dispatch, String)>,
     contributors: Contributors,
+}
+
+// Only attempts without a patch can have an implementation stop.
+pub(super) fn implementation_pause(
+    unpatched_attempts: Option<String>,
+    stop: Option<String>,
+) -> Result<Option<PausedImplementation>> {
+    ensure!(
+        stop.is_none() || stop == unpatched_attempts,
+        "The implementation stop does not match the saved attempts."
+    );
+    Ok(
+        unpatched_attempts.map(|attempts_digest| PausedImplementation {
+            attempts_digest,
+            stopped: stop.is_some(),
+        }),
+    )
 }
 
 // Check the original serialised bytes so a future change to YAML formatting
@@ -117,8 +134,23 @@ impl Store {
     ) -> Result<Option<Report>> {
         let mut history = history(snapshot, profile, plan, tree)
             .context("Cannot validate the saved simulation history.")?;
+        let stop = if has_table(snapshot, "implementation_stops")? {
+            snapshot
+                .query_row(
+                    "SELECT attempts_sha256 FROM implementation_stops WHERE run_id=? AND revision=?",
+                    params![plan.id.to_string(), plan.revision],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .context("Cannot read the implementation stop.")?
+        } else {
+            None
+        };
         if !has_table(snapshot, "simulations")? {
-            ensure!(history.current.is_none(), "Missing simulation storage.");
+            ensure!(
+                history.current.is_none() && stop.is_none(),
+                "Missing simulation storage."
+            );
             return Ok(None);
         }
         let saved = snapshot
@@ -168,17 +200,20 @@ impl Store {
             evidence.as_deref(),
             &history.contributors,
         )?;
-        let dispatch = history.current.map(|(dispatch, _)| dispatch);
-        match &dispatch {
-            Some(attempts) => ensure!(
+        let (dispatch, digest) = history.current.unzip();
+        if let Some(attempts) = &dispatch {
+            ensure!(
                 attempts.produced_patch() == check.is_some(),
                 "The simulation attempts and patch check disagree."
-            ),
-            None if check.is_none() => return Ok(None),
-            None => {}
+            );
+        }
+        let pause = implementation_pause(digest.filter(|_| check.is_none()), stop)?;
+        if dispatch.is_none() && check.is_none() {
+            return Ok(None);
         }
         Ok(Some(Report {
             dispatch,
+            pause,
             check,
             evidence,
             change,

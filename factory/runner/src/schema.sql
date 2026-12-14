@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS simulation_dispatches (
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 
+-- A paused implementation has attempts but no patch or reviewer. Closing it
+-- preserves the original plan decision and the exact attempts the owner saw.
+CREATE TABLE IF NOT EXISTS implementation_stops (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    attempts_sha256 TEXT NOT NULL,
+    stopped_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES simulation_dispatches(run_id, revision)
+);
+
 -- Only a decision about a synthetic patch belongs here. The plan approval
 -- remains immutable, including when the owner asks for a replacement.
 CREATE TABLE IF NOT EXISTS change_reviews (

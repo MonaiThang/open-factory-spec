@@ -549,8 +549,24 @@ impl Store {
         } else {
             "NULL"
         };
+        let unpatched = if has_table(&snapshot, "simulation_dispatches")?
+            && has_table(&snapshot, "simulations")?
+        {
+            "(SELECT attempts_sha256 FROM simulation_dispatches
+              WHERE run_id=p.run_id AND revision=p.revision
+                AND NOT EXISTS (SELECT 1 FROM simulations
+                                WHERE run_id=p.run_id AND revision=p.revision))"
+        } else {
+            "NULL"
+        };
+        let stop = if has_table(&snapshot, "implementation_stops")? {
+            "(SELECT attempts_sha256 FROM implementation_stops
+              WHERE run_id=p.run_id AND revision=p.revision)"
+        } else {
+            "NULL"
+        };
         let sql = format!(
-            "SELECT run_id, revision, state, {workflow}, {change} FROM plans p
+            "SELECT run_id, revision, state, {workflow}, {change}, {unpatched}, {stop} FROM plans p
              WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
                AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
              ORDER BY rowid DESC"
@@ -567,16 +583,21 @@ impl Store {
                         row.get::<_, String>(2)?,
                         row.get::<_, bool>(3)?,
                         row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
                     ))
                 },
             )
             .context("Cannot read run status.")?
             .map(|row| {
-                let (raw, revision, state, workflow, change) =
+                let (raw, revision, state, workflow, change, unpatched, stop) =
                     row.context("Invalid stored run.")?;
                 let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
                 let mut summary = self.summary(id, revision, &state, workflow);
-                if let Some(change) = change {
+                if let Some(pause) = simulation::implementation_pause(unpatched, stop)? {
+                    let state = if pause.stopped { "stopped" } else { "paused" };
+                    summary.push_str(&format!("  simulated implementation {state}"));
+                } else if let Some(change) = change {
                     ensure!(
                         matches!(
                             change.as_str(),

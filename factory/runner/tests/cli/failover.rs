@@ -146,6 +146,227 @@ fn paused_attempts_are_durable_and_cannot_be_replaced_by_success() {
     assert_eq!(count, 0, "a pause must not generate verification evidence");
 }
 
+#[cfg(unix)]
+#[test]
+fn owner_can_stop_a_paused_implementation_without_reviewing_a_patch() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    let paused = fixture.cli(["simulate", &id, "--outcomes", "unavailable,partial"]);
+    assert!(!paused.status.success());
+    let db = fixture.enterprise_db();
+    let snapshot = || {
+        db.query_row(
+            "SELECT state, decided_at, attempts, attempts_sha256, recorded_at
+             FROM plans JOIN simulation_dispatches USING (run_id, revision) WHERE run_id=?",
+            [&id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let original = snapshot();
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&review.output);
+    assert!(prompt.contains("codex unavailable"));
+    assert!(prompt.contains("claude-code partial"));
+    assert!(prompt.contains("Simulated contributors  claude-code"));
+    assert!(!prompt.contains("Type approve"));
+    assert!(!prompt.contains("Simulated reviewer"));
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("implementation paused"));
+    review.send(b"stop\n");
+    assert!(review.wait().success(), "{}", text(&review.output));
+    assert_eq!(snapshot(), original);
+    let counts: (i64, i64) = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM simulations), (SELECT count(*) FROM change_reviews)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (0, 0));
+    for command in ["status", "resume", "simulate"] {
+        let replay = fixture.cli([command, &id]);
+        assert_eq!(replay.status.success(), command != "simulate");
+        let output = summary(&replay);
+        assert!(output.contains("implementation stopped"), "{output}");
+        assert!(!output.contains("paused"), "{output}");
+        assert!(!output.contains("private workflow proposal"));
+        assert!(!output.contains(fixture.home.to_str().unwrap()));
+    }
+    let mut closed = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(closed.wait().success());
+    assert!(text(&closed.output).contains("implementation stopped"));
+    assert!(
+        !fixture
+            .cli(["simulate", &id, "--outcomes", "success"])
+            .status
+            .success()
+    );
+    assert_eq!(snapshot(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_experiment_pause_only_upgrades_on_an_explicit_stop() {
+    let (fixture, id) = prepared_experiment_workflow();
+    let result = fixture.cli(["simulate", &id, "--outcomes", "cli-unavailable"]);
+    assert!(!result.status.success());
+    let db = rusqlite::Connection::open(fixture.state.join("experiment/runs.sqlite3")).unwrap();
+    db.execute("DROP TABLE implementation_stops", []).unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("implementation paused"));
+    assert!(text(&fixture.cli(["resume", &id]).stdout).contains("review-change"));
+    assert_eq!(fixture.cli(["simulate", &id]).stderr, result.stderr);
+    assert!(!fixture.cli(["review-change", &id]).status.success());
+    let mut invalid = Terminal::spawn(&fixture, &["review-change", &id, "--outcomes", "success"]);
+    assert!(!invalid.wait().success());
+    assert!(text(&invalid.output).contains("Omit reviewer outcomes"));
+    drop(Terminal::open(&fixture, "review-change", &id));
+    for input in ["\n", "approve\n", "revise\n"] {
+        let mut review = Terminal::open(&fixture, "review-change", &id);
+        review.send(input.as_bytes());
+        assert_eq!(review.wait().success(), input == "\n");
+    }
+    assert_eq!(version(), before);
+    let mut current = Terminal::open(&fixture, "review-change", &id);
+    let mut stale = Terminal::open(&fixture, "review-change", &id);
+    current.send(b"stop\n");
+    assert!(current.wait().success(), "{}", text(&current.output));
+    let stopped = version();
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
+    assert!(text(&stale.output).contains("stale"));
+    assert_eq!(version(), stopped);
+    let stops: i64 = db
+        .query_row(
+            "SELECT count(*) FROM implementation_stops JOIN simulation_dispatches
+             USING (run_id, revision, attempts_sha256) WHERE stopped_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stops, 1);
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("implementation stopped"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stale_or_failed_stop_leaves_the_implementation_paused() {
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
+    assert!(
+        !fixture
+            .cli(["simulate", &id, "--outcomes", "uncertain"])
+            .status
+            .success()
+    );
+    let db = fixture.enterprise_db();
+    let reject = |mut terminal: Terminal| {
+        terminal.send(b"stop\n");
+        assert!(!terminal.wait().success());
+        let stops: i64 = db
+            .query_row("SELECT count(*) FROM implementation_stops", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(stops, 0);
+    };
+    let gate = Terminal::open(&fixture, "review-change", &id);
+    fixture.set_profile("experiment");
+    reject(gate);
+    fixture.set_profile("enterprise");
+    let gate = Terminal::open(&fixture, "review-change", &id);
+    let edit = fixture.worktree(&repo, &id).join("keep.txt");
+    fs::write(&edit, "preserve this edit").unwrap();
+    reject(gate);
+    assert_eq!(fs::read_to_string(&edit).unwrap(), "preserve this edit");
+    fs::rename(edit, fixture.home.join("preserved")).unwrap();
+
+    let gate = Terminal::open(&fixture, "review-change", &id);
+    let original: String = db
+        .query_row("SELECT attempts FROM simulation_dispatches", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    db.execute("UPDATE simulation_dispatches SET attempts='changed'", [])
+        .unwrap();
+    reject(gate);
+    db.execute("UPDATE simulation_dispatches SET attempts=?", [original])
+        .unwrap();
+    for failure in ["RAISE(ABORT, 'interrupted')", "RAISE(IGNORE)"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER interrupt_stop BEFORE INSERT ON implementation_stops
+             BEGIN SELECT {failure}; END;"
+        ))
+        .unwrap();
+        reject(Terminal::open(&fixture, "review-change", &id));
+        assert!(text(&fixture.status(Some(&id)).stdout).contains("implementation paused"));
+        db.execute_batch("DROP TRIGGER interrupt_stop").unwrap();
+    }
+    let mut retry = Terminal::open(&fixture, "review-change", &id);
+    retry.send(b"stop\n");
+    assert!(retry.wait().success());
+    let resumed = text(&fixture.cli(["resume", &id]).stdout);
+    assert!(resumed.contains("implementation stopped"));
+    assert_contributors(&resumed, "unknown");
+}
+
+#[test]
+fn a_stop_must_match_saved_attempts_without_a_patch() {
+    for outcome in ["success", "denied", "failed"] {
+        let (fixture, _, id) = super::simulation::prepared_workflow();
+        let result = fixture.cli(["simulate", &id, "--outcomes", outcome]);
+        assert_eq!(result.status.success(), outcome == "success");
+        let db = fixture.enterprise_db();
+        db.execute(
+            "INSERT INTO implementation_stops (run_id, revision, attempts_sha256)
+             SELECT run_id, revision, attempts_sha256 FROM simulation_dispatches",
+            [],
+        )
+        .unwrap();
+        match outcome {
+            "denied" => {
+                assert!(
+                    text(&fixture.cli(["resume", &id]).stdout).contains("implementation stopped")
+                );
+                db.execute(
+                    "UPDATE implementation_stops SET attempts_sha256='changed'",
+                    [],
+                )
+                .unwrap();
+            }
+            "failed" => {
+                db.pragma_update(None, "foreign_keys", false).unwrap();
+                db.execute("DELETE FROM simulation_dispatches", []).unwrap();
+            }
+            _ => {} // A successful implementation has a patch and cannot be paused.
+        }
+        for command in ["simulate", "resume", "status"] {
+            let result = fixture.cli([command, &id]);
+            assert!(
+                !result.status.success(),
+                "{command} accepted an invalid stop for {outcome}"
+            );
+            assert!(text(&result.stderr).contains("does not match the saved attempts"));
+        }
+        #[cfg(unix)]
+        {
+            let mut review = Terminal::spawn(&fixture, &["review-change", &id]);
+            assert!(!review.wait().success());
+            assert!(text(&review.output).contains("does not match the saved attempts"));
+        }
+    }
+}
+
 #[test]
 fn conflicting_simulations_cannot_combine_attempts_and_evidence() {
     let (fixture, _, id) = super::simulation::prepared_workflow();

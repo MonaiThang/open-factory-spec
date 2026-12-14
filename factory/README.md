@@ -212,13 +212,21 @@ spends no credits and performs no live pricing checks.
 | `uncertain` | Mark attribution unknown and pause for inspection. |
 | `cli-unavailable` | In experiments, pause if OpenCode itself is unavailable. |
 
-A pause skips the patch check and returns a non-zero exit code. Use
-`resume RUN-ID` to inspect the saved attempts and contributors. Repeating
-`simulate` reports the same result. You cannot replace it with different
-outcomes. Use a new workflow to try another scenario.
+If implementation pauses before producing a patch, `simulate` skips the
+Git check and exits with a non-zero code. Use `resume RUN-ID` to inspect
+the saved attempts and contributors. The runner tracks contributors by
+tool across revisions. Earlier simulations without attempt records show
+unknown attribution.
 
-Contributors are tracked by tool across the run's revisions. Earlier
-simulations without attempt records show unknown attribution.
+To close a paused implementation, run `review-change RUN-ID` in a private
+terminal without `--outcomes`. Inspect the attempts, then type `stop` to
+close the workflow or press Enter to leave it paused. Neither choice
+creates a patch or starts a reviewer.
+
+Stopping preserves the plan approval and attempt history. `status` and
+`resume` show the implementation as stopped. Repeating `simulate` reports
+the saved result and still exits with a non-zero code. Start a new
+workflow to try different outcomes.
 
 ## Review a simulated change
 

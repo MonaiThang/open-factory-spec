@@ -158,6 +158,55 @@ fn show(output: &mut impl Write, plan: &Plan, report: &Report, saved: &SavedRevi
         .context("Cannot display the simulated change review.")
 }
 
+fn ask_to_stop(output: &mut impl Write, message: &str) -> Result<Option<Decision>> {
+    match prompt(&mut io::stdin().lock(), output, message)?.as_str() {
+        "" => Ok(None),
+        "stop" => Ok(Some(Decision::Stop)),
+        _ => anyhow::bail!("No decision recorded."),
+    }
+}
+
+fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
+    let mut output = io::stdout().lock();
+    if let Some(pause) = &report.pause {
+        let summary = if pause.stopped {
+            report.summary()
+        } else {
+            report.attempt_summary()
+        };
+        writeln!(
+            output,
+            "Simulated implementation for {} revision {}\n{summary}",
+            plan.id, plan.revision
+        )
+        .and_then(|()| output.flush())
+        .context("Cannot display the implementation attempts.")?;
+        if pause.stopped {
+            return Ok(None);
+        }
+        return ask_to_stop(
+            &mut output,
+            "Press Enter to leave the implementation paused or type stop > ",
+        );
+    }
+
+    let saved = report.change.as_ref().context("Missing change review.")?;
+    show(&mut output, plan, report, saved)?;
+    match saved.state.as_str() {
+        "pending" => ask_decision(
+            &mut io::stdin().lock(),
+            &mut output,
+            saved.review.may_approve(),
+        )
+        .map(Some),
+        "paused" => ask_to_stop(
+            &mut output,
+            "Press Enter to leave the review paused or type stop > ",
+        ),
+        _ => Ok(None),
+    }
+}
+
 pub fn run(
     settings: &Settings,
     store: &mut Store,
@@ -170,30 +219,9 @@ pub fn run(
     );
     let tree = simulation::prepared(settings, store, plan)?;
     let report = store.open_change(plan, &tree, outcomes)?;
-    let saved = report.change.as_ref().context("Missing change review.")?;
-    let mut output = io::stdout().lock();
-    show(&mut output, plan, &report, saved)?;
-    let decision = match saved.state.as_str() {
-        "pending" => ask_decision(
-            &mut io::stdin().lock(),
-            &mut output,
-            saved.review.may_approve(),
-        )?,
-        "paused" => {
-            let response = prompt(
-                &mut io::stdin().lock(),
-                &mut output,
-                "Press Enter to leave the review paused or type stop > ",
-            )?;
-            if response.is_empty() {
-                return Ok(());
-            }
-            ensure!(response == "stop", "No decision recorded.");
-            Decision::Stop
-        }
-        _ => return Ok(()),
+    let Some(decision) = review_decision(plan, &report)? else {
+        return Ok(());
     };
-    drop(output);
 
     // Never retain a write transaction while the owner reads the evidence.
     let current = Settings::load()?;
@@ -205,7 +233,7 @@ pub fn run(
         simulation::prepared(&current, store, plan)? == tree,
         "The worktree changed. No decision recorded."
     );
-    let summary = store.decide_change(plan, &tree, &saved.digest, decision)?;
+    let summary = store.decide_change(plan, &tree, &report, decision)?;
     confirm(&summary);
     Ok(())
 }
