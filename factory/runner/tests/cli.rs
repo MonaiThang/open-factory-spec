@@ -464,6 +464,58 @@ fn inactive_windows_paths_are_not_resolved_from_the_working_directory() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn only_the_selected_profile_resolves_checkout_aliases() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    let personal = fixture.repo("personal", "personal-demo");
+    let alias = fixture.home.join("personal-alias");
+    let mut other = personal.config();
+    other["name"] = json!("other");
+    other["path"] = json!(alias);
+    fixture.set_repositories(&[work.config()], &[personal.config(), other]);
+    fixture.init();
+
+    // Only the inactive filesystem changes. A lookup would now find a duplicate.
+    symlink(&personal.path, &alias).unwrap();
+    fixture.init();
+    let id = fixture.start(&work, "work proposal");
+    assert!(fixture.status(Some(&id)).status.success());
+
+    fixture.set_profile("experiment");
+    assert!(fixture.init_error().contains("once across profiles"));
+    assert!(!fixture.state.join("experiment").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn active_checkout_conflicts_with_either_registered_or_resolved_path() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    let alias = fixture.home.join("work-alias");
+    std::os::unix::fs::symlink(&work.path, &alias).unwrap();
+    let mut active = work.config();
+    active["path"] = json!(alias);
+    for path in [&alias, &work.path] {
+        let mut inactive = work.config();
+        inactive["name"] = json!("other");
+        inactive["path"] = json!(path);
+        let active = std::slice::from_ref(&active);
+        let inactive = std::slice::from_ref(&inactive);
+        fixture.set_profile("enterprise");
+        fixture.set_repositories(active, inactive);
+        assert!(fixture.init_error().contains("once across profiles"));
+
+        fixture.set_profile("experiment");
+        fixture.set_repositories(inactive, active);
+        assert!(fixture.init_error().contains("once across profiles"));
+    }
+    assert!(!fixture.state.exists());
+}
+
 #[test]
 fn inactive_registrations_still_require_absolute_paths_and_distinct_repositories() {
     let fixture = Fixture::new();

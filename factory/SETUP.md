@@ -461,8 +461,14 @@ Do not copy a drive letter into a WSL path or use shell variables in YAML.
 When migrating between operating systems, you can keep the inactive
 profile's absolute Unix, Windows drive or UNC paths in the registry.
 Before selecting that profile, verify its checkouts with Git on this
-machine and update the paths with the owner's approval. The runner still
-checks both lists for relative paths and duplicate registrations.
+machine and update the paths with the owner's approval.
+
+The runner checks both lists for relative paths, duplicate repository
+identities and duplicate registered paths. It resolves checkout paths
+only for the selected profile, so an inactive network drive can stay
+offline. It detects duplicate link targets within a profile when you
+select it. Use direct paths because the runner cannot compare the targets
+of two different symbolic links across profiles.
 
 Use the same fields for a personal repository under `experiment`. Include
 both profile lists. Write `[]` for an unused profile, as shown above.

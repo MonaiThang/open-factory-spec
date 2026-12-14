@@ -8,6 +8,8 @@ use serde_yaml_ng::Value;
 use crate::checkout::{self, Target};
 use crate::private;
 
+const DUPLICATE_REGISTRATION: &str = "Register each repository and path once across profiles.";
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Profile {
@@ -115,6 +117,18 @@ fn is_absolute_on_supported_system(path: &str) -> bool {
     !server.is_empty() && !share.is_empty()
 }
 
+// Compare Windows drive and share paths without opening them. Keep the
+// original spelling for Git and for case-sensitive Unix paths.
+fn path_key(path: &Path) -> PathBuf {
+    if cfg!(windows)
+        && path.is_absolute()
+        && let Some(value) = path.to_str()
+    {
+        return PathBuf::from(value.to_uppercase());
+    }
+    path.to_owned()
+}
+
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
@@ -145,10 +159,7 @@ impl Settings {
                             .all(|s| !s.is_empty() && s.trim() == *s),
                     "Each registration needs a supported forge, owner and name."
                 );
-                let identity = format!("{code_forge}/{owner}/{name}").to_lowercase();
-                let path = if path.is_absolute() {
-                    dunce::canonicalize(&path).unwrap_or(path)
-                } else {
+                if !path.is_absolute() {
                     ensure!(
                         group != profile,
                         "Use an absolute path for this machine in the selected profile."
@@ -157,15 +168,24 @@ impl Settings {
                         path.to_str().is_some_and(is_absolute_on_supported_system),
                         "Each registration needs an absolute path."
                     );
-                    path
-                };
-                ensure!(
-                    paths.insert(path.clone()) && identities.insert(identity.clone()),
-                    "Register each repository and path once across profiles."
-                );
-                if group == profile {
-                    checkouts.insert(path, identity);
                 }
+                let identity = format!("{code_forge}/{owner}/{name}").to_lowercase();
+                let registered = path_key(&path);
+                ensure!(
+                    paths.insert(registered.clone()) && identities.insert(identity.clone()),
+                    DUPLICATE_REGISTRATION
+                );
+                // Resolving an inactive path can contact a disconnected network share.
+                if group != profile {
+                    continue;
+                }
+                let root = dunce::canonicalize(&path).unwrap_or(path);
+                let resolved = path_key(&root);
+                ensure!(
+                    registered == resolved || paths.insert(resolved),
+                    DUPLICATE_REGISTRATION
+                );
+                checkouts.insert(root, identity);
             }
         }
         Ok(Self {
@@ -204,6 +224,17 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_registration_keys_ignore_case_and_separator_variants() {
+        for (first, second) in [
+            (r"C:\PROJECTS\DÉMO", "c:/projects/démo"),
+            (r"\\Server\Share\Demo", r"\\server\share/demo"),
+        ] {
+            assert_eq!(path_key(Path::new(first)), path_key(Path::new(second)));
+        }
+    }
 
     #[test]
     fn duplicate_keys_in_unused_settings_are_rejected() {
