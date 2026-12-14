@@ -37,7 +37,7 @@ enum Command {
     },
     /// List run states without displaying private plans or checkout paths.
     Status { run_id: Option<Uuid> },
-    /// Read the saved plan in a terminal and decide if pending.
+    /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
     /// Submit a replacement after the owner requested a revision.
     Revise {
@@ -78,8 +78,9 @@ fn run(command: Command) -> Result<()> {
             return show_status(&summaries);
         }
         Command::Review { run_id } => {
-            let store = Store::open(&settings, false)?;
-            return review(&settings, &store, store.latest(run_id)?);
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            return review(&settings, &mut store, plan);
         }
         Command::Revise { run_id, plan } => {
             let store = Store::open(&settings, false)?;
@@ -137,7 +138,29 @@ fn prompt(input: &mut impl BufRead, output: &mut impl Write, message: &str) -> R
     Ok(response.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-fn review(settings: &Settings, store: &Store, plan: Plan) -> Result<()> {
+fn show_decision(output: &mut impl Write, plan: &Plan) -> Result<()> {
+    let time = plan
+        .decided_at
+        .as_deref()
+        .context("Missing decision timestamp.")?;
+    if let Some(feedback) = &plan.feedback {
+        writeln!(
+            output,
+            "Revision requested at {time} UTC.\nFeedback {feedback:?}"
+        )
+        .context("Cannot display feedback.")?;
+    } else {
+        writeln!(output, "Decision recorded at {time} UTC.")
+            .context("Cannot display the decision.")?;
+    }
+    if let Some(stopped) = &plan.stopped_at {
+        writeln!(output, "Run stopped at {stopped} UTC.")
+            .context("Cannot display the decision.")?;
+    }
+    output.flush().context("Cannot display the decision.")
+}
+
+fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "Review requires an interactive terminal for input and output."
@@ -156,13 +179,22 @@ fn review(settings: &Settings, store: &Store, plan: Plan) -> Result<()> {
     )
     .context("Cannot display the saved plan.")?;
     if plan.state != "pending" {
-        let time = plan.decided_at.context("Missing decision timestamp.")?;
-        writeln!(output, "Decision recorded at {time} UTC.")
-            .context("Cannot display the decision.")?;
-        if let Some(feedback) = plan.feedback {
-            writeln!(output, "Feedback {feedback:?}").context("Cannot display feedback.")?;
+        show_decision(&mut output, &plan)?;
+        if plan.state != "revision_requested" {
+            return Ok(());
         }
-        return output.flush().context("Cannot display the decision.");
+        let response = prompt(
+            &mut io::stdin().lock(),
+            &mut output,
+            "Press Enter to keep the request open or type stop > ",
+        )?;
+        if response.is_empty() {
+            return Ok(());
+        }
+        ensure!(response == "stop", "No decision recorded.");
+        drop(output);
+        confirm(&store.stop_revision_request(&plan)?);
+        return Ok(());
     }
     let mut input = io::stdin().lock();
     let response = prompt(&mut input, &mut output, "Type approve, revise or stop > ")?;

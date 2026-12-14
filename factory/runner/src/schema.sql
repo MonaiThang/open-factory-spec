@@ -12,5 +12,6 @@ CREATE TABLE IF NOT EXISTS plans (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     decided_at TEXT,
     feedback TEXT,
+    stopped_at TEXT,
     PRIMARY KEY (run_id, revision)
 );

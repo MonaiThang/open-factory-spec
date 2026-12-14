@@ -61,9 +61,15 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- review R
 | `revise` | Saves your feedback. Submit the next plan with `cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- revise RUN-ID --plan "PLAN"` and review it again. |
 | `stop` | Closes this run. Start a new run to reconsider the change. |
 
-If you leave the prompt without a decision, run `review` again. After
-a decision, `review` shows the saved result. If the checkout, origin or
-base changed, start a new run. Each profile uses its own `runs.sqlite3`
+If you leave the prompt without a decision, run `review` again. While
+waiting for a replacement plan, `review` shows your feedback. Press Enter
+to keep the request open or type `stop` to close the run. You can still
+stop if the checkout, origin or base has changed. Start a new run to work
+from the changed checkout.
+
+After approval or a stop, `review` shows the saved result. Stopping a
+revision request preserves the feedback and records both the request and
+stop times. Each profile uses its own `runs.sqlite3`
 under the [private state directory](SETUP.md#3-prepare-private-settings).
 It contains plaintext plan revisions, paths, decisions and feedback.
 Keep the database and any SQLite side files on this machine.

@@ -2,7 +2,7 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use uuid::Uuid;
@@ -26,6 +26,7 @@ pub struct Plan {
     pub state: String,
     pub decided_at: Option<String>,
     pub feedback: Option<String>,
+    pub stopped_at: Option<String>,
     bytes: Vec<u8>,
     digest: String,
 }
@@ -107,11 +108,18 @@ impl Store {
             .read_to_end(&mut bytes)
             .context("Cannot read plan file.")?;
         display_text(&bytes)?;
-        self.db
+        // A stop can win while the replacement is being read. Check the
+        // predecessor in the same write that claims the next revision.
+        let inserted = self
+            .db
             .execute(
                 "INSERT INTO plans
-             (run_id, revision, profile, checkout, repository, base, plan, digest)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                 (run_id, revision, profile, checkout, repository, base, plan, digest)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 WHERE ?2=1 OR EXISTS (
+                     SELECT 1 FROM plans WHERE run_id=?1 AND revision=?2-1 AND profile=?3
+                     AND state='revision_requested' AND checkout=?4 AND repository=?5 AND base=?6
+                 )",
                 params![
                     id.to_string(),
                     revision,
@@ -124,26 +132,89 @@ impl Store {
                 ],
             )
             .context("Cannot save this revision. Check the current run status.")?;
+        ensure!(
+            inserted == 1,
+            "This revision request is stale. Check status."
+        );
         Ok(self.summary(id, revision, "pending"))
     }
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
-        self.db.query_row(
-            "SELECT revision, checkout, repository, base, plan, digest, state, decided_at, feedback
-             FROM plans WHERE profile=? AND run_id=? ORDER BY revision DESC LIMIT 1",
-            params![self.profile.name(), id.to_string()],
-            |row| Ok(Plan {
-                id,
-                revision: row.get(0)?,
-                target: Target { path: row.get(1)?, repository: row.get(2)?, base: row.get(3)? },
-                bytes: row.get(4)?,
-                digest: row.get(5)?,
-                state: row.get(6)?,
-                decided_at: row.get(7)?,
-                feedback: row.get(8)?,
-            }),
-        ).optional().context("Cannot read the private database.")?
+        self.db
+            .query_row(
+                "SELECT * FROM plans WHERE profile=? AND run_id=? ORDER BY revision DESC LIMIT 1",
+                params![self.profile.name(), id.to_string()],
+                |row| {
+                    Ok(Plan {
+                        id,
+                        revision: row.get("revision")?,
+                        target: Target {
+                            path: row.get("checkout")?,
+                            repository: row.get("repository")?,
+                            base: row.get("base")?,
+                        },
+                        bytes: row.get("plan")?,
+                        digest: row.get("digest")?,
+                        state: row.get("state")?,
+                        decided_at: row.get("decided_at")?,
+                        feedback: row.get("feedback")?,
+                        // Older databases remain readable without an upgrade on read.
+                        stopped_at: match row.get("stopped_at") {
+                            Err(rusqlite::Error::InvalidColumnName(_)) => None,
+                            result => result?,
+                        },
+                    })
+                },
+            )
+            .optional()
+            .context("Cannot read the private database.")?
             .context("Unknown run in this profile.")
+    }
+
+    pub fn stop_revision_request(&mut self, plan: &Plan) -> Result<String> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open the revision request for update.")?;
+        // Upgrade an existing database only when it needs the second timestamp.
+        let has_stop_time: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='stopped_at')",
+                [],
+                |row| row.get(0),
+            )
+            .context("Cannot check plan storage.")?;
+        if !has_stop_time {
+            tx.execute("ALTER TABLE plans ADD COLUMN stopped_at TEXT", [])
+                .context("Cannot update plan storage.")?;
+        }
+        let changed = tx
+            .execute(
+                "UPDATE plans SET state='stopped', stopped_at=CURRENT_TIMESTAMP
+                 WHERE run_id=?1 AND revision=?2 AND profile=?3 AND state='revision_requested'
+                   AND plan=?4 AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8
+                   AND decided_at=?9 AND feedback IS ?10
+                   AND NOT EXISTS (
+                       SELECT 1 FROM plans WHERE run_id=?1 AND profile=?3 AND revision>?2
+                   )",
+                params![
+                    plan.id.to_string(),
+                    plan.revision,
+                    self.profile.name(),
+                    plan.bytes,
+                    plan.digest,
+                    plan.target.path,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.decided_at,
+                    plan.feedback
+                ],
+            )
+            .context("Cannot stop the revision request. Check status.")?;
+        ensure!(changed == 1, "This review is stale. Check status.");
+        tx.commit()
+            .context("Cannot save the stop decision. Check status.")?;
+        Ok(self.summary(plan.id, plan.revision, "stopped"))
     }
 
     pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<String> {
@@ -224,6 +295,71 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_legacy_request_prevents_a_concurrent_replacement() {
+        #[cfg(unix)]
+        let tmp = {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        };
+        #[cfg(not(unix))]
+        let tmp = tempfile::tempdir().unwrap();
+        let database = tmp.path().join("runs.sqlite3");
+        let connect = || Store {
+            db: Connection::open(&database).unwrap(),
+            profile: Profile::Enterprise,
+        };
+        let submitter = connect();
+        submitter
+            .db
+            .execute_batch(include_str!("schema.sql"))
+            .unwrap();
+        // Simulate the schema used by the Python and earlier Rust runners.
+        submitter
+            .db
+            .execute("ALTER TABLE plans DROP COLUMN stopped_at", [])
+            .unwrap();
+        let id = Uuid::new_v4();
+        submitter
+            .db
+            .execute(
+                "INSERT INTO plans
+                 (run_id, revision, profile, checkout, repository, base, plan, digest,
+                  state, decided_at, feedback)
+                 VALUES (?, 1, 'enterprise', 'checkout', 'github/acme/demo', ?, ?, ?,
+                         'revision_requested', '2025-01-02 03:04:05', 'Add tests')",
+                params![
+                    id.to_string(),
+                    "a".repeat(40),
+                    b"proposal",
+                    digest(b"proposal")
+                ],
+            )
+            .unwrap();
+
+        let file = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+        std::fs::write(file.path(), "replacement").unwrap();
+        let path = dunce::canonicalize(file.path()).unwrap();
+        let previous = submitter.latest(id).unwrap();
+        let mut reviewer = connect();
+        let snapshot = reviewer.latest(id).unwrap();
+        reviewer.stop_revision_request(&snapshot).unwrap();
+        assert!(reviewer.stop_revision_request(&snapshot).is_err());
+        let error = submitter
+            .submit(id, previous.revision + 1, &previous.target, &path)
+            .unwrap_err();
+        assert!(error.to_string().contains("stale"));
+        let stopped = submitter.latest(id).unwrap();
+        assert_eq!(stopped.state, "stopped");
+        assert_eq!(stopped.revision, 1);
+        assert_eq!(stopped.feedback.as_deref(), Some("Add tests"));
+        assert_eq!(stopped.decided_at.as_deref(), Some("2025-01-02 03:04:05"));
+        assert!(stopped.stopped_at.is_some());
+    }
 
     #[test]
     fn display_accepts_a_single_leading_utf8_bom() {

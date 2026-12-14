@@ -1081,6 +1081,98 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
 
 #[cfg(unix)]
 #[test]
+fn tty_review_can_stop_a_requested_revision_after_the_base_changes() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start(&repo, "proposal");
+    let mut request = Terminal::review(&fixture, &id);
+    request.send(b"revise\nInclude tests\n");
+    assert!(request.wait().success());
+
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    let receipt = || -> (String, String) {
+        db.query_row(
+            "SELECT decided_at, feedback FROM plans WHERE run_id=? AND revision=1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    };
+    let original = receipt();
+    fixture.git(
+        &repo.path,
+        &[
+            "-c",
+            "user.name=Factory Test",
+            "-c",
+            "user.email=factory@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "changed base",
+        ],
+    );
+    let replacement = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(fixture.home.join("plan.md"))
+        .output()
+        .unwrap();
+    assert!(!replacement.status.success());
+    assert!(text(&replacement.stderr).contains("base changed"));
+
+    for (input, success) in [("\n", true), ("approve\n", false), ("revise\n", false)] {
+        let mut review = Terminal::review(&fixture, &id);
+        assert!(text(&review.output).contains("Include tests"));
+        assert!(
+            review
+                .output
+                .ends_with(b"keep the request open or type stop > ")
+        );
+        review.send(input.as_bytes());
+        assert_eq!(review.wait().success(), success);
+        assert!(text(&fixture.status(Some(&id)).stdout).contains("revision_requested"));
+    }
+    let mut stop = Terminal::review(&fixture, &id);
+    stop.send(b"stop\n");
+    assert!(stop.wait().success());
+    fixture.init();
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("revision 1  stopped"));
+    assert_eq!(receipt(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_stop_cannot_close_a_replacement_revision() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start(&repo, "proposal");
+    let mut request = Terminal::review(&fixture, &id);
+    request.send(b"revise\nInclude tests\n");
+    assert!(request.wait().success());
+
+    let mut stale = Terminal::review(&fixture, &id);
+    let plan = fixture.home.join("plan.md");
+    fixture.write_private(&plan, "Revised proposal");
+    let result = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("revision 2  pending"));
+}
+
+#[cfg(unix)]
+#[test]
 fn tty_review_rejects_a_redirected_checkout_with_the_same_origin_and_base() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");
