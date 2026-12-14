@@ -1,9 +1,10 @@
-# Set up the personal factory on another Mac
+# Set up the personal factory on macOS, Linux or Windows
 
 Give the setup agent this prompt. Replace the profile choice before you send it.
 
-> Set up `MonaiThang/open-factory-spec` on this Mac for [enterprise, experiment,
-> or both]. Follow `factory/SETUP.md` on `feature/monai-personal-factory`.
+> Set up `MonaiThang/open-factory-spec` on this computer for [enterprise,
+> experiment, or both]. Identify the operating system and shell. Follow
+> `factory/SETUP.md` on `feature/monai-personal-factory`.
 > Use the supplied Git bundle if the branch is unpublished.
 > Ask me for missing checkout paths and tool approvals. Preserve existing
 > settings. Report what you verified and what still needs attention. Keep
@@ -13,43 +14,57 @@ This revision prepares the checkout and private configuration. The local
 runner is still pending. Stop after the setup checks. Do not start a coding
 job, enable a trigger, or create an approval database by hand.
 
-## 1. Check out the personal branch
+## 1. Choose a shell and check Git
 
-Run `git --version` in Terminal. If Git is missing, install the Xcode Command
-Line Tools with `xcode-select --install` and wait for installation to finish.
+Run `git --version`. Use Git 2.23 or later for `git switch`. If Git is
+missing, use the installation method for your system with the owner's approval.
 
-Choose one checkout method. Stop if a command fails. Warp's `main` contains
-only the specification.
+| System | Shell | Install Git |
+| --- | --- | --- |
+| macOS | Terminal with Zsh or Bash | Run `xcode-select --install` and complete the installer. |
+| Linux | Bash or a POSIX shell | On Debian or Ubuntu, run `sudo apt update` then `sudo apt install git`. On Fedora, run `sudo dnf install git`. For other distributions, use the [Git installation guide](https://git-scm.com/downloads/linux). |
+| Windows | Windows PowerShell 5.1 or PowerShell 7 | Run `winget install --id Git.Git --exact --source winget` or use [Git for Windows](https://git-scm.com/downloads/win). Reopen PowerShell. |
+
+On Windows, choose native PowerShell or an existing [WSL distribution](https://learn.microsoft.com/windows/wsl/install).
+For WSL, follow the Linux steps throughout. Keep the checkout under your
+Linux home directory and use Linux installations of Git and the selected
+tools. Keep configuration and state separate from native Windows.
+
+After installation, check `git --version` again. Run the remaining steps
+as the signed-in user. Stop if a command fails.
+
+## 2. Check out the personal branch
+
+Choose one method below. The Git commands work in Unix shells and PowerShell.
+Warp's `main` contains only the specification.
 
 ### Clone the published branch
 
-From the parent directory for the new checkout, run these commands.
+Run this command from the parent directory for the new checkout.
 
 ```sh
 git clone --branch feature/monai-personal-factory https://github.com/MonaiThang/open-factory-spec.git
-cd open-factory-spec
 ```
 
 ### Transfer an unpublished branch
 
-On the source Mac, check that the branch contains the reviewed setup guide.
+On the source computer, check that the branch contains the reviewed setup guide.
 Bundles include commit messages, author and committer details, and earlier
 file versions. Check the full branch history for private information before
 transfer. Keep the private configuration separate.
-If the bundle already exists, choose a fresh filename on both Macs.
+If the bundle already exists, choose a fresh filename on both computers.
 
 ```sh
 git cat-file -e feature/monai-personal-factory:factory/SETUP.md
 git bundle create "$HOME/monai-factory.bundle" feature/monai-personal-factory
 ```
 
-Have the owner transfer the bundle to the new Mac's home directory.
-On the new Mac, clone the bundle and point `origin` at the fork.
+Have the owner transfer the bundle to `$HOME` in the destination shell.
+On the new computer, clone the bundle and point `origin` at the fork.
 
 ```sh
 git clone --branch feature/monai-personal-factory "$HOME/monai-factory.bundle" open-factory-spec
-cd open-factory-spec
-git remote set-url origin https://github.com/MonaiThang/open-factory-spec.git
+git -C open-factory-spec remote set-url origin https://github.com/MonaiThang/open-factory-spec.git
 ```
 
 ### Reuse an existing checkout
@@ -58,15 +73,18 @@ Confirm that `origin` points to the personal fork. Run `git status --short --bra
 If you find local changes, leave that checkout untouched. Use a fresh clone
 in another directory. Do not stash or reset the owner's work.
 
-In a clean checkout, run `git fetch origin` and `git switch feature/monai-personal-factory`.
-If the branch exists only on another Mac, use the bundle method instead.
+In a clean checkout, run `git fetch origin` and `git branch --all`.
+If the branch exists only on another computer, use the bundle method instead.
+Otherwise, run `git switch feature/monai-personal-factory`.
 If the remote branch exists, run
 `git merge --ff-only origin/feature/monai-personal-factory`.
 Stop if the branches have diverged.
 
 ### Verify the Warp remote
 
-Run `git remote`. If `upstream` is missing, add it once.
+From the parent directory of a fresh clone, run `cd open-factory-spec`
+in a Unix shell or `Set-Location -LiteralPath open-factory-spec` in PowerShell.
+In the checkout, run `git remote`. If `upstream` is missing, add it once.
 
 ```sh
 git remote add upstream https://github.com/warpdotdev/open-factory-spec.git
@@ -100,20 +118,28 @@ Check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` privately.
 Stop if either identity differs from the approved one. Report only whether
 they match. These settings apply to new commits.
 
-## 2. Check the requested tools
+## 3. Check the requested tools
 
-Check only the selected profiles. Use `command -v` to find each executable.
+Check only the selected profiles. For each command in the table, run
+`command -v codex` in a Unix shell or `Get-Command -Name codex` in PowerShell,
+replacing `codex` with the command name. Confirm the result points to the
+intended tool in the selected environment.
+
 For missing tools, use the vendor's installation instructions with the
 owner's approval. Let the owner sign in through each tool. Never ask for
 tokens in chat or copy credentials from another machine.
 
-| Profile | Check | Use |
+| Profile | Command | Use |
 | --- | --- | --- |
-| Enterprise | `command -v codex` | [Codex](https://developers.openai.com/codex/cli/) handles ordinary coding tasks first. |
-| Enterprise | `command -v claude` | [Claude Code](https://code.claude.com/docs/en/overview) reviews changes and takes over eligible failed tasks. |
-| Enterprise | `command -v acli` | Use [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) only to search internal knowledge sources and return source links. |
-| Enterprise | `command -v grok` | [Grok Build](https://docs.x.ai/build/overview) handles approved triggers and specialist skills from the private list. |
-| Experiment | `command -v opencode` | [OpenCode](https://opencode.ai/docs/cli/) handles personal experiments exclusively. |
+| Enterprise | `codex` | [Codex](https://developers.openai.com/codex/cli/) handles ordinary coding tasks first. |
+| Enterprise | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) reviews changes and takes over eligible failed tasks. |
+| Enterprise | `acli` | Use [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) only to search internal knowledge sources and return source links. |
+| Enterprise | `grok` | [Grok Build](https://docs.x.ai/build/overview) handles approved triggers and specialist skills from the private list. |
+| Experiment | `opencode` | [OpenCode](https://opencode.ai/docs/) handles personal experiments exclusively. |
+
+On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
+musl, report Grok tasks as unavailable. On native Windows, use the standalone
+OpenCode CLI binary for the machine's architecture.
 
 For enterprise tools, preserve native model settings. Verify that the
 Atlassian CLI includes `acli rovodev`. Check that Grok can find the required
@@ -128,11 +154,15 @@ output, and applicable cache charges. Check auxiliary models, including
 session titles and subagents. If any price is uncertain or a paid fallback
 remains possible, leave experiments disabled. Free providers may retain inputs.
 
-## 3. Create private storage
+## 4. Create private storage
 
-Before writing files, check the paths below. If a target is a symlink or
-lies inside a Git checkout, resolve the location with the owner first.
-Run this block in one terminal. It leaves existing files intact.
+Check the paths for your platform before writing files. If a target is a
+symlink, a Windows junction, or inside a Git checkout, resolve the location
+with the owner first. Run only the steps for your shell. Verify permissions
+before you restore any private data. Both procedures preserve an existing
+repository list.
+
+### macOS, Linux and WSL
 
 ```sh
 config="$HOME/.config/open-factory"
@@ -147,7 +177,54 @@ state="$HOME/.local/state/open-factory"
 )
 ```
 
-To migrate from another Mac, ask the owner to transfer `repositories.yaml`,
+Check the new directories and repository list.
+
+```sh
+ls -ld "$config" "$config/skills" "$state" "$state/enterprise" "$state/experiment"
+ls -l "$config/repositories.yaml"
+```
+
+Expect owner-only access on new directories (`700`) and the repository
+list (`600`). Flag wider permissions on existing files for review.
+
+### Native Windows
+
+Use the current user's local application data directory. Check that its
+permissions restrict access to the owner and trusted system administrators.
+
+```powershell
+$root = Join-Path $env:LOCALAPPDATA 'open-factory'
+$config = Join-Path $root 'config'
+$state = Join-Path $root 'state'
+$registry = Join-Path $config 'repositories.yaml'
+$directories = @(
+	(Join-Path $config 'skills')
+	(Join-Path $state 'enterprise')
+	(Join-Path $state 'experiment')
+)
+foreach ($directory in $directories) {
+	[System.IO.Directory]::CreateDirectory($directory) | Out-Null
+}
+if (-not (Test-Path -LiteralPath $registry -ErrorAction Stop)) {
+	New-Item -Path $registry -ItemType File -Value "enterprise: []`nexperiment: []`n" -ErrorAction Stop | Out-Null
+}
+```
+
+Check the file and Windows access rules in the same PowerShell session.
+
+```powershell
+Get-Item -LiteralPath $registry -ErrorAction Stop | Format-List FullName, Length, Attributes
+$paths = @($root, $config, $state, $registry) + $directories
+Get-Acl -LiteralPath $paths -ErrorAction Stop | Format-List Path, Owner, AccessToString
+```
+
+Confirm the repository list is a regular file. Review inherited access as
+well as explicit grants. Flag unexpected access for the owner before adding
+private data. Preserve existing permissions.
+
+### Restore selected private settings
+
+To migrate from another computer, ask the owner to transfer `repositories.yaml`,
 optional `settings.yaml`, and selected folders from `skills/` in the old
 `$config`. Use an approved encrypted transfer to a private folder outside
 Git. Exclude credentials, run history, databases, and approvals.
@@ -157,52 +234,55 @@ the owner selects into `$config/settings.yaml` and `$config/skills/`.
 Keep a private backup of each existing file before editing it. If no files
 are available, skip the optional settings and register checkouts from scratch.
 
-## 4. Register approved checkouts
+## 5. Register approved checkouts
 
 Ask for the profile and absolute path of each checkout. On a replacement
-Mac, use the owner's private repository list as a reference. Resolve every
+computer, use the owner's private repository list as a reference. Resolve every
 path again. Never infer permission from the contents of a parent directory.
 
-For each supplied path, set `checkout` to that path and run
+For each supplied path, set `checkout='/home/example/work/example-service'`
+in a Unix shell or `$checkout = 'C:/Users/example/work/example-service'` in
+PowerShell. Replace the example with the actual path. Run
 `git -C "$checkout" rev-parse --show-toplevel`. Verify the forge, owner,
 and repository name against the local `origin`. Keep remote URLs private.
 Preserve the current branch and all uncommitted files.
 
 Back up any existing repository list privately. Merge approved entries in
-`$config/repositories.yaml` by forge,
-owner, and name. Check with the owner before replacing a path. The example
-uses fictional data.
+`$config/repositories.yaml` by forge, owner, and name. Check with the owner
+before replacing a path. The example uses fictional data.
 
 ```yaml
 enterprise:
   - codeForge: bitbucket
     owner: example-team
     name: example-service
-    path: /Users/example/work/example-service
+    path: '/Users/example/work/example-service'
 experiment: []
 ```
+
+Use the absolute path reported by Git on the destination. For Linux or WSL,
+an example is `'/home/example/work/example-service'`. On Windows, use
+`'C:/Users/example/work/example-service'`. Keep the single quotes in YAML.
+Do not copy a drive letter into a WSL path or use shell variables in YAML.
 
 Use the same fields for a personal repository under `experiment`. Leave
 unused lists empty. Keep each repository in one profile, including other
 clones and worktrees of the same repository. Never register work repositories
 for experiments.
 
-## 5. Verify the setup
+## 6. Verify the setup
 
-From the factory checkout, run these checks in the same terminal.
+From the factory checkout, run these checks in the same shell.
 
 ```sh
 git status --short --branch
 git ls-files --error-unmatch factory/SETUP.md
-ls -ld "$config" "$config/skills" "$state" "$state/enterprise" "$state/experiment"
-ls -l "$config/repositories.yaml"
 ```
 
-Confirm setup left the checkout unchanged. Expect owner-only access on new
-directories (`700`) and the repository list (`600`). Flag wider permissions
-on existing files for review. Verify each registered path and check for
-overlap between profiles.
+Confirm setup left the checkout unchanged and Git tracks the guide.
+Repeat the permission checks from step 4 after restoring or editing files.
+Verify each registered path and check for overlap between profiles.
 
 Report the branch, upstream counts, number of approved repositories per
 profile, missing tools, and outstanding sign-ins. Distinguish a prepared
-Mac from a verified factory run. Omit private names, paths, and credentials.
+computer from a verified factory run. Omit private names, paths, and credentials.
