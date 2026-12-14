@@ -124,13 +124,19 @@ Do not carry history, approvals, credentials or skills across profiles.
 | Internal knowledge search | Rovo Dev only | Unavailable |
 | Plan and implement | Codex, then Claude Code | OpenCode |
 | Trigger or specialist task | Grok Build only | Unavailable |
-| Review | Claude Code, then Codex, excluding the tool that made the change | OpenCode in a new session |
+| Review | Claude Code, then Codex, excluding all contributors across revisions | OpenCode in a new session |
 
 Routes list candidates in order. A missing route makes that capability
 unavailable. On a retryable failure, try the next eligible candidate only
 if the previous attempt had no side effects. Pause on uncertainty or
-exhaustion. For example, if Claude Code takes over from Codex and makes
-the change, only Codex can review it automatically.
+exhaustion.
+
+For enterprise review, the foreman excludes every tool that contributed
+to the diff or artefact before selecting a reviewer and on every retry.
+If Codex fails without side effects and Claude Code makes the change,
+Codex can review it. If Claude Code revises a change that Codex started,
+both tools contributed. The foreman pauses for the owner because neither
+can review the result independently.
 
 Enterprise tools use their native model settings. For experiments, select
 an explicit `opencode/<model-id>` from the intersection of the

@@ -17,10 +17,18 @@ requires a new decision. A stopped run cannot dispatch more work.
 Approval covers one step. It grants no permission to push, merge, deploy
 or send messages.
 
-Record the tool that actually produced each result. Always start review
-in a fresh session. For `different-tool`, exclude the producing tool from
-review and all reviewer retries. If no eligible reviewer remains, pause
-for the owner. Never silently waive independent review.
+Use local dispatch records to identify the tool that produced each result.
+For each run, keep a set of tool IDs that created or changed the diff or
+artefact. Include contributions from partial attempts. Preserve the set
+across retries, revisions at either gate and resumed sessions. Read-only
+work and failed attempts with no side effects do not count. Pause for
+inspection if attribution is uncertain.
+
+Start every review attempt in a fresh session. For `different-tool`,
+exclude all contributing tools from the profile's reviewer list before
+the first selection and every reviewer retry. Changing the model or
+session leaves the tool ID unchanged. If no eligible reviewer remains,
+pause for the owner. Never waive independent review or skip the gate.
 
 Try the next eligible tool only after a declared retryable failure with
 no side effects. Try each candidate once per stage attempt. If an attempt

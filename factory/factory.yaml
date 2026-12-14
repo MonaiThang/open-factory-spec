@@ -84,15 +84,19 @@ blueprint:
 
     verify:
       worker: foreman
-      inputs: Approved acceptance criteria, resulting artefact or diff and repository checks.
+      inputs: >-
+        Approved acceptance criteria, resulting diff or artefact, repository checks
+        and the foreman's record of all contributing tools across revisions.
       prompt:
         file: stages/verify.md
-      outputs: Evidence tied to the exact revision under review.
+      outputs: Verification evidence and all contributing tools for the exact revision under review.
       to: review
 
     review:
       worker: reviewer
-      inputs: Approved plan, base revision, producing tool, full diff or artefact and verification evidence.
+      inputs: >-
+        Approved plan, base revision, full diff or artefact, all contributing tools
+        across revisions and verification evidence.
       prompt: Assess the result independently and identify any unresolved risks.
       outputs: Prioritised findings, coverage gaps and recommendation.
       gates:

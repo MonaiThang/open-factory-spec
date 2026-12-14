@@ -125,9 +125,6 @@ class DefinitionTest(unittest.TestCase):
             self.assertNotIn("when", stage["gates"][gate])
             self.assertIn(("plan", f"{gate} is revise."), edges(stage))
             self.assertIn(("handoff", f"{gate} is stop."), edges(stage))
-        self.assertEqual(self.stages["implement"]["to"], "verify")
-        self.assertEqual(self.stages["automation"]["to"], "verify")
-        self.assertEqual(self.stages["verify"]["to"], "review")
         self.assertEqual(self.stages["handoff"]["to"], "end")
         self.assertEqual(len(edges(self.stages["review"])), 3)
         self.assertIn(
@@ -137,6 +134,21 @@ class DefinitionTest(unittest.TestCase):
             ),
             edges(self.stages["review"]),
         )
+
+    def test_review_receives_all_contributors_across_revisions(self):
+        verify = self.stages["verify"]
+        review = self.stages["review"]
+        for stage in ("implement", "automation"):
+            self.assertEqual(self.stages[stage]["to"], "verify")
+        self.assertEqual(verify["to"], "review")
+        for context in (verify["inputs"], verify["outputs"], review["inputs"]):
+            self.assertIn("all contributing tools", context.lower())
+        self.assertIn("across revisions", verify["inputs"].lower())
+
+        foreman = self.read_file(f"workers/{self.blueprint['worker']}/worker.md")
+        instructions = " ".join(foreman.split())
+        self.assertIn("exclude all contributing tools", instructions)
+        self.assertIn("every reviewer retry", instructions)
 
     def test_profile_boundaries(self):
         profiles = self.local["profiles"]
