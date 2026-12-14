@@ -7,12 +7,13 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 > `factory/SETUP.md` on `feature/monai-personal-factory`.
 > Use the supplied Git bundle if the required commits are unpublished.
 > Ask me for missing checkout paths and tool approvals. Preserve existing
-> settings. Run both test suites and initialise the selected profile.
+> settings. Run both test suites, initialise and verify each requested
+> profile, and leave my chosen default selected.
 > Report what you verified and what still needs attention. Keep private
 > details out of Git and the report.
 
-This guide prepares the checkout, private settings and local SQLite
-database for the [personal factory](README.md). Stop after setup.
+This guide prepares the checkout, private settings and a local SQLite
+database for each requested [factory](README.md) profile. Stop after setup.
 Do not submit a plan, record a decision or start a coding job.
 
 ## 1. Choose a shell and check Git
@@ -477,12 +478,12 @@ run `ls -l "$config/settings.yaml"` too. On Windows, include
 `(Join-Path $config 'settings.yaml')` in `$paths` before calling `Get-Acl`.
 Verify each path in the requested profiles and check both lists for overlap.
 
-### Initialise the selected profile
+### Initialise and verify each requested profile
 
 The runner recognises GitHub, Bitbucket Cloud and GitLab.com origins over
 SSH or HTTPS. Each registered checkout needs a commit on `HEAD`. Use the
-absolute root and a single `origin` URL for each checkout. Only the
-selected profile's repositories need to be present on this machine.
+absolute root and a single `origin` URL for each checkout. Each environment
+needs only the checkouts for the profiles you are setting up there.
 
 The runner rejects additional hard links to `settings.yaml`,
 `repositories.yaml` or `runs.sqlite3` on Unix and Windows. If it reports
@@ -490,22 +491,48 @@ one, check the other file locations with the owner before removing any links.
 On Windows, confirm the inherited access rules in step 3 before continuing.
 The runner checks Unix permissions but cannot verify Windows ACLs.
 
+Each command reads `profile` from `$config/settings.yaml`. Step 3 prepares
+both state directories. Run `init` and `status` for each requested profile.
+
+For **one profile**, run the checks below once with that profile selected.
+For **both profiles in separate environments**, do this in each environment
+using its own settings and state.
+
+For **both profiles sharing one settings file**, follow these steps.
+
+1. Run the checks below for the owner's agreed default profile.
+2. Save a private copy of the current `settings.yaml`. Temporarily change
+   only the top-level `profile` to the other value (`enterprise` or
+   `experiment`). Preserve all other settings and file permissions.
+   Repeat the checks for the second profile.
+3. Restore the saved settings and permissions **even if a check fails**.
+   Confirm the default is selected and run `status` again before finishing
+   or reporting a failure.
+
+Run these commands from the factory checkout. Check that `init` succeeds
+before running `status`. In PowerShell, check that `$LASTEXITCODE` is zero
+after each command.
+
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- init
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
-Expect the selected profile and the number of verified checkouts.
-The runner creates `runs.sqlite3` under that profile's directory in
-`$state`. Confirm owner-only access on Unix or review the file's ACL on
-Windows. A new database has no runs. The Rust runner reads the existing
-SQLite format. Repeating `init` preserves plans, revisions and decisions.
+For each profile, match the name and checkout count from `init` against
+its list in `repositories.yaml`. Check `$state/enterprise/runs.sqlite3`
+for enterprise and `$state/experiment/runs.sqlite3` for experiments.
+Confirm owner-only access on Unix or review the file's ACL on Windows.
+`status` must succeed and show only that profile's runs. A new database
+has no runs. The Rust runner reads the existing SQLite format. Repeating
+`init` preserves plans, revisions and decisions.
 Keep all state files outside Git and migration bundles.
 These checks make no agent calls. Leave [plan review](README.md#review-a-plan-locally)
 to the owner.
 
-Report the branch, upstream counts, identity match and test result. For each
-requested profile, report the repository count, CLI versions, missing tools
-and outstanding sign-ins. Include the number of unavailable approved skills
-for enterprise and the free-model check result for experiments. Report setup
-only. Omit private names, paths, credentials and raw command output.
+Report the branch, upstream counts, identity match, test result and final
+default profile. For each requested profile, report whether `init`, `status`
+and the database permission check passed, failed or were skipped. Include
+the repository count, CLI versions, missing tools and outstanding sign-ins.
+For enterprise, give the number of unavailable approved skills. For
+experiments, give the free-model check result. Report setup only.
+Omit private names, paths, credentials and raw command output.
