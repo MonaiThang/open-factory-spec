@@ -131,6 +131,8 @@ pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Resul
         .context("Cannot retain the worktree lock.")?;
     run_git(
         worktree_command(Path::new(&target.path))?
+            // Recovery recognises Git's initialisation lock by its reason.
+            .env("LC_ALL", "C")
             .stdin(input)
             // Populate the linked checkout even when the source uses sparse rules.
             .args([

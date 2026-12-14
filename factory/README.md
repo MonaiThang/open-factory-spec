@@ -120,7 +120,7 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare 
 ```
 
 Git creates a linked worktree with a detached HEAD at the saved base commit.
-Its path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
+Its initial path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
 The worktree shares Git metadata with the registered checkout and has its
 own files and index. Staged, unstaged and untracked changes in the original
 checkout stay there. The runner disables Git hooks and overrides configured
@@ -136,12 +136,21 @@ the flags privately with `git ls-files -v` in the linked worktree.
 Lowercase tags indicate `assume-unchanged`. The tags `S` and `s` indicate
 `skip-worktree`. The runner never clears these flags.
 
-After an interruption, run `resume` to check progress. Retry `prepare`
-with the same ID to finish an incomplete preparation. Both commands
-check the saved registration, detached commit and Git index. Local changes
-in the prepared worktree, including ignored files, block readiness.
-If the worktree has changed or gone missing, inspect it before continuing.
-The runner never cleans, resets or removes a worktree.
+After an interruption, use `resume` to check progress. If preparation is
+incomplete, wait for any active checkout to finish, then retry `prepare`
+with the same run ID. The runner reuses a completed checkout after verifying
+its registration, detached commit and index.
+
+If Git left its `initializing` lock and no index in a matching registration,
+`prepare` preserves that directory and its locks. It saves a new destination
+in SQLite before retrying Git. The confirmation names the active
+`retry-<uuid>` directory under the same run ID. Subsequent commands use
+that directory automatically. Each interrupted copy can take up disk space.
+
+An unrecognised lock or inconsistent registration requires inspection.
+Once a worktree is ready, missing files or local changes, including ignored
+files, block verification. The runner never cleans, resets or removes a
+worktree.
 
 ## Simulate a change
 

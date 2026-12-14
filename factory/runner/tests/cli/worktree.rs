@@ -334,6 +334,195 @@ fn prepare_rejects_a_redirected_worktree_parent() {
     assert!(other.read_dir().unwrap().next().is_none());
 }
 
+fn reserve_worktree(db: &rusqlite::Connection, id: &str, tree: &Path) {
+    db.execute(
+        "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
+         SELECT run_id, profile, revision, digest, repository, base, ? FROM plans WHERE run_id=?",
+        [tree.to_str().unwrap(), id],
+    )
+    .unwrap();
+}
+
+fn reserved_path(db: &rusqlite::Connection, id: &str) -> PathBuf {
+    let path: String = db
+        .query_row("SELECT path FROM worktrees WHERE run_id=?", [id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    PathBuf::from(path)
+}
+
+// Reproduce the on-disk state of a killed `git worktree add` without relying
+// on process timing or the size of a checkout.
+fn partial_checkout(fixture: &Fixture, repo: &Repo, tree: &Path) -> PathBuf {
+    create_private_dirs(tree.parent().unwrap());
+    fixture.git(
+        &repo.path,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            "--no-checkout",
+            tree.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let admin = PathBuf::from(fixture.git_output(tree, &["rev-parse", "--absolute-git-dir"]));
+    assert!(!admin.join("index").exists());
+    fs::write(admin.join("locked"), "initializing\n").unwrap();
+    fs::write(admin.join("index.lock"), "incomplete index").unwrap();
+    admin
+}
+
+#[test]
+fn prepare_retries_an_interrupted_checkout_without_touching_the_partial_copy() {
+    let (fixture, repo) = tracked_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    let db = fixture.enterprise_db();
+    reserve_worktree(&db, &id, &tree);
+    let admin = partial_checkout(&fixture, &repo, &tree);
+    let marker = fs::read(tree.join(".git")).unwrap();
+    fs::write(tree.join("notes.txt"), "keep this edit").unwrap();
+    fs::write(tree.join("local.txt"), "private notes").unwrap();
+    assert!(text(&fixture.cli(["resume", &id]).stdout).contains("incomplete"));
+    assert_eq!(reserved_path(&db, &id), tree);
+    assert!(!fixture.cli(["simulate", &id]).status.success());
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let recovered = reserved_path(&db, &id);
+    assert_ne!(recovered, tree);
+    assert_eq!(recovered.parent(), tree.parent());
+    let name = recovered.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("retry-"));
+    assert!(text(&prepared.stdout).contains(name));
+    assert!(!text(&prepared.stdout).contains(fixture.home.to_str().unwrap()));
+    assert_eq!(fixture.cli(["prepare", &id]).stdout, prepared.stdout);
+    assert_eq!(
+        fs::read_to_string(recovered.join("notes.txt")).unwrap(),
+        "original"
+    );
+    assert!(!recovered.join("local.txt").exists());
+    assert_eq!(fs::read(tree.join(".git")).unwrap(), marker);
+    assert_eq!(
+        fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "keep this edit"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("local.txt")).unwrap(),
+        "private notes"
+    );
+    assert_eq!(
+        fs::read_to_string(admin.join("locked")).unwrap(),
+        "initializing\n"
+    );
+    assert_eq!(
+        fs::read_to_string(admin.join("index.lock")).unwrap(),
+        "incomplete index"
+    );
+    for command in ["simulate", "resume"] {
+        let result = fixture.cli([command, &id]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        assert!(!text(&result.stdout).contains(fixture.home.to_str().unwrap()));
+    }
+    assert_eq!(reserved_path(&db, &id), recovered);
+    fs::write(recovered.join("notes.txt"), "edit after recovery").unwrap();
+    assert!(!fixture.cli(["prepare", &id]).status.success());
+    assert_eq!(reserved_path(&db, &id), recovered);
+}
+
+#[test]
+fn repeated_interruptions_reuse_the_last_completed_checkout() {
+    let (fixture, repo) = tracked_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let db = fixture.enterprise_db();
+    let retry = fixture
+        .worktree(&repo, &id)
+        .with_file_name(format!("retry-{}", uuid::Uuid::new_v4()));
+    reserve_worktree(&db, &id, &retry);
+    let admin = partial_checkout(&fixture, &repo, &retry);
+    // A process can die just after Git registers the directory, before HEAD exists.
+    fs::rename(admin.join("HEAD"), admin.join("saved-head")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER interrupt_ready BEFORE UPDATE OF git_dir ON worktrees
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(!fixture.cli(["prepare", &id]).status.success());
+    let completed = reserved_path(&db, &id);
+    assert_ne!(completed, retry);
+    let marker = fs::read(completed.join(".git")).unwrap();
+    assert!(!admin.join("HEAD").exists());
+    db.execute_batch("DROP TRIGGER interrupt_ready").unwrap();
+    assert!(text(&fixture.cli(["resume", &id]).stdout).contains("incomplete"));
+    let result = fixture.cli(["prepare", &id]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_eq!(reserved_path(&db, &id), completed);
+    assert_eq!(fs::read(completed.join(".git")).unwrap(), marker);
+    assert!(text(&fixture.cli(["resume", &id]).stdout).contains("worktree ready"));
+}
+
+#[test]
+fn retry_requires_a_matching_unfinished_git_registration_and_exclusive_lock() {
+    let (fixture, repo) = tracked_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let db = fixture.enterprise_db();
+    let tree = fixture.worktree(&repo, &id);
+    reserve_worktree(&db, &id, &tree);
+    let admin = partial_checkout(&fixture, &repo, &tree);
+    let parent = tree.parent().unwrap();
+    let blocked = || {
+        let result = fixture.cli(["prepare", &id]);
+        assert!(!result.status.success(), "{}", text(&result.stdout));
+        assert_eq!(reserved_path(&db, &id), tree);
+        assert_eq!(parent.read_dir().unwrap().count(), 2); // Original checkout and lock only.
+    };
+    let lock = fs::File::create(parent.join(".prepare.lock")).unwrap();
+    #[cfg(unix)]
+    lock.set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
+    lock.lock().unwrap();
+    blocked();
+    drop(lock);
+    fs::write(admin.join("locked"), "owner lock\n").unwrap();
+    blocked();
+    fs::write(admin.join("locked"), "initializing\n").unwrap();
+    let head = fs::read(admin.join("HEAD")).unwrap();
+    fs::write(admin.join("HEAD"), "ref: refs/heads/owner\n").unwrap();
+    blocked();
+    fs::write(admin.join("HEAD"), head).unwrap();
+    fs::write(
+        admin.join("gitdir"),
+        repo.path.join(".git").to_str().unwrap(),
+    )
+    .unwrap();
+    blocked();
+}
+
+#[test]
+fn a_retry_path_must_be_a_direct_sibling_in_its_own_run() {
+    let (fixture, repo) = registered_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let db = fixture.enterprise_db();
+    let tree = fixture.worktree(&repo, &id);
+    let parent = tree.parent().unwrap();
+    let retry = format!("retry-{}", uuid::Uuid::new_v4());
+    reserve_worktree(&db, &id, &tree);
+    for path in [
+        fixture.home.join(&retry),
+        parent.join("retry-other"),
+        parent.join(".").join(&retry),
+    ] {
+        db.execute("UPDATE worktrees SET path=?", [path.to_str().unwrap()])
+            .unwrap();
+        for command in ["prepare", "resume"] {
+            assert!(!fixture.cli([command, &id]).status.success());
+        }
+        assert!(!path.exists());
+        assert!(!parent.exists());
+    }
+}
+
 #[test]
 fn prepare_recovers_before_and_after_git_without_overwriting_files() {
     let (fixture, repo) = registered_checkout();
@@ -355,12 +544,7 @@ fn prepare_recovers_before_and_after_git_without_overwriting_files() {
     )
     .unwrap();
     // Reproduce an interruption between committing the reservation and starting Git.
-    db.execute(
-        "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
-         SELECT run_id, profile, revision, digest, repository, base, ? FROM plans WHERE run_id=?",
-        [tree.to_str().unwrap(), &id],
-    )
-    .unwrap();
+    reserve_worktree(&db, &id, &tree);
     assert!(text(&fixture.cli(["resume", &id]).stdout).contains("incomplete"));
     assert!(!tree.parent().unwrap().exists());
     let second = fixture.cli(["prepare", &id]);

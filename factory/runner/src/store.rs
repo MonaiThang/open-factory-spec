@@ -1,5 +1,5 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{
@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::checkout::Target;
 use crate::private;
 use crate::settings::{Profile, Settings};
-use crate::worktree::Prepared;
+use crate::worktree::{self, Prepared};
 
 mod change;
 mod simulation;
@@ -27,8 +27,8 @@ pub enum Decision {
 
 pub enum WorktreeState {
     Unprepared,
-    Preparing,
-    Ready(String),
+    Preparing(PathBuf),
+    Ready(Prepared),
 }
 
 pub struct Plan {
@@ -360,7 +360,7 @@ impl Store {
         Ok(self.summary(plan.id, plan.revision, "stopped", plan.workflow))
     }
 
-    pub fn worktree(&self, plan: &Plan, path: &str) -> Result<WorktreeState> {
+    pub fn worktree(&self, plan: &Plan, initial: &Path) -> Result<WorktreeState> {
         // Read pre-worktree databases without upgrading them on resume.
         let snapshot = self
             .db
@@ -372,7 +372,7 @@ impl Store {
         let record = snapshot
             .query_row(
                 "SELECT profile=? AND revision=? AND digest=? AND repository=?
-                     AND base=? AND path=?, git_dir
+                     AND base=?, path, git_dir
                  FROM worktrees WHERE run_id=?",
                 params![
                     self.profile.name(),
@@ -380,24 +380,33 @@ impl Store {
                     plan.digest,
                     plan.target.repository,
                     plan.target.base,
-                    path,
                     plan.id.to_string()
                 ],
-                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
             )
             .optional()
             .context("Cannot read worktree state.")?;
-        match record {
-            None => Ok(WorktreeState::Unprepared),
-            Some((false, _)) => {
-                anyhow::bail!("The worktree reservation differs from the approved plan.")
-            }
-            Some((true, None)) => Ok(WorktreeState::Preparing),
-            Some((true, Some(dir))) => Ok(WorktreeState::Ready(dir)),
+        let Some((matches, saved, git_dir)) = record else {
+            return Ok(WorktreeState::Unprepared);
+        };
+        ensure!(
+            matches,
+            "The worktree reservation differs from the approved plan."
+        );
+        let path = worktree::saved_destination(initial, &saved)?;
+        match git_dir {
+            None => Ok(WorktreeState::Preparing(path)),
+            Some(git_dir) => Ok(WorktreeState::Ready(Prepared { path, git_dir })),
         }
     }
 
-    pub fn reserve_worktree(&mut self, plan: &Plan, path: &str) -> Result<()> {
+    pub fn reserve_worktree(&mut self, plan: &Plan, path: &Path) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -413,7 +422,7 @@ impl Store {
                    AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?4)",
                 params![
-                    path,
+                    path.to_str().context("Worktree path must be UTF-8.")?,
                     plan.id.to_string(),
                     self.profile.name(),
                     plan.revision,
@@ -429,7 +438,45 @@ impl Store {
         tx.commit().context("Cannot save the worktree reservation.")
     }
 
-    pub fn finish_worktree(&self, plan: &Plan, path: &str, git_dir: &str) -> Result<()> {
+    // Save the new destination before Git starts. An interrupted retry must
+    // resume at that same path, and can never replace a ready worktree.
+    pub fn retry_worktree(&self, plan: &Plan, previous: &Path, next: &Path) -> Result<()> {
+        let updated = self
+            .db
+            .execute(
+                "UPDATE worktrees SET path=?1
+                 WHERE run_id=?2 AND path=?3 AND git_dir IS NULL AND profile=?4
+                   AND revision=?5 AND digest=?6 AND repository=?7 AND base=?8
+                   AND EXISTS (
+                       SELECT 1 FROM plans JOIN workflow_runs USING (run_id, profile)
+                       WHERE run_id=?2 AND profile=?4 AND revision=?5 AND digest=?6
+                         AND repository=?7 AND base=?8 AND checkout=?9
+                         AND state='approved' AND decided_at=?10 AND plan=?11
+                   )
+                   AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?5)",
+                params![
+                    next.to_str(),
+                    plan.id.to_string(),
+                    previous.to_str(),
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.target.path,
+                    plan.decided_at,
+                    plan.bytes
+                ],
+            )
+            .context("Cannot reserve a replacement worktree.")?;
+        ensure!(
+            updated == 1,
+            "The worktree reservation changed. Check resume."
+        );
+        Ok(())
+    }
+
+    pub fn finish_worktree(&self, plan: &Plan, path: &Path, git_dir: &str) -> Result<()> {
         let updated = self
             .db
             .execute(
@@ -441,7 +488,7 @@ impl Store {
                     plan.id.to_string(),
                     self.profile.name(),
                     plan.revision,
-                    path,
+                    path.to_str().context("Worktree path must be UTF-8.")?,
                     plan.digest
                 ],
             )

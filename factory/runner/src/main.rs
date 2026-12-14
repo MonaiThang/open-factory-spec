@@ -109,10 +109,11 @@ fn run(command: Command) -> Result<()> {
         Command::Prepare { run_id } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
-            worktree::prepare(&settings, &mut store, &plan)?;
+            let tree = worktree::prepare(&settings, &mut store, &plan)?;
             format!(
-                "{run_id}  revision {}  isolated worktree ready",
-                plan.revision
+                "{run_id}  revision {}  {}",
+                plan.revision,
+                tree.summary(&plan)
             )
         }
         Command::Simulate { run_id, outcomes } => {
