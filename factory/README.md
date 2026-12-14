@@ -30,10 +30,15 @@ It hides the BOM and normalises Windows line endings for display. The
 64 KiB limit and SHA-256 digest cover the original file, including the
 BOM and line endings.
 
-Both `start` and `revise` require a regular file without symbolic links,
-junctions or extra hard links. On Unix, only the owner may have access
-to the file (for example, mode `600`). On Windows, check the file's ACL
-with `Get-Acl` as described in [setup](SETUP.md#native-windows).
+Both `start` and `revise` require a regular plan file with no extra hard
+links. The runner rejects the plan if the file or any directory in its
+path is a symbolic link. On Windows, this check also covers junctions
+and other reparse points.
+
+On Unix, only the owner may have access to the file (for example, mode
+`600`). On Windows, check the file's ACL with `Get-Acl` as described in
+[setup](SETUP.md#native-windows).
+
 From this checkout, replace `CHECKOUT` with the registered checkout root
 and `PLAN` with the plan's direct absolute path.
 
