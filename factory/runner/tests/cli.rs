@@ -456,6 +456,42 @@ fn invalid_plans_and_uninitialised_status_do_not_create_runs() {
     assert!(text(&fixture.status(None).stdout).contains("No runs"));
 }
 
+#[test]
+fn init_rejects_hard_linked_configuration_before_creating_state() {
+    for name in ["settings.yaml", "repositories.yaml"] {
+        let fixture = Fixture::new();
+        let alias = fixture.home.join("alias.yaml");
+        fs::hard_link(fixture.config.join(name), &alias).unwrap();
+
+        let output = fixture.cli(["init"]);
+        assert!(!output.status.success(), "accepted hard-linked {name}");
+        assert!(text(&output.stderr).contains("Private files cannot have other links"));
+        assert!(!fixture.state.exists());
+
+        fs::remove_file(alias).unwrap();
+        fixture.init();
+    }
+}
+
+#[test]
+fn init_and_status_reject_a_hard_linked_database() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let database = fixture.state.join("enterprise/runs.sqlite3");
+    let alias = fixture.home.join("alias.sqlite3");
+    let original = fs::read(&database).unwrap();
+    fs::hard_link(&database, &alias).unwrap();
+
+    for command in ["init", "status"] {
+        let output = fixture.cli([command]);
+        assert!(!output.status.success(), "{command} accepted a hard link");
+        assert!(text(&output.stderr).contains("Private files cannot have other links"));
+    }
+    assert_eq!(fs::read(&alias).unwrap(), original);
+    fs::remove_file(alias).unwrap();
+    assert!(fixture.status(None).status.success());
+}
+
 #[cfg(unix)]
 #[test]
 fn init_rejects_unsafe_storage_without_touching_symlink_targets() {

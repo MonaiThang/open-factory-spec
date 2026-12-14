@@ -5,6 +5,8 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 pub fn roots() -> Result<(PathBuf, PathBuf)> {
     #[cfg(windows)]
@@ -21,6 +23,31 @@ pub fn roots() -> Result<(PathBuf, PathBuf)> {
             home.join(".local/state/open-factory"),
         ))
     }
+}
+
+// Windows MetadataExt::number_of_links is not available on stable Rust.
+#[cfg(windows)]
+fn windows_link_count(path: &Path) -> Result<u32> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        GetFileInformationByHandle,
+    };
+
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .context("Cannot inspect private file links.")?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file owns the handle throughout the call and info is writable.
+    let success = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    ensure!(success != 0, "Cannot inspect private file links.");
+    ensure!(
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+        "Private files cannot be reparse points."
+    );
+    Ok(info.nNumberOfLinks)
 }
 
 fn check_location(path: &Path) -> Result<()> {
@@ -41,11 +68,18 @@ fn check_location(path: &Path) -> Result<()> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            const REPARSE_POINT: u32 = 0x400;
             ensure!(
-                info.file_attributes() & REPARSE_POINT == 0,
+                info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
                 "Private storage cannot use junctions."
             );
+        }
+        #[cfg(any(unix, windows))]
+        if ancestor == path && info.is_file() {
+            #[cfg(unix)]
+            let links = std::os::unix::fs::MetadataExt::nlink(&info);
+            #[cfg(windows)]
+            let links = windows_link_count(path)?;
+            ensure!(links == 1, "Private files cannot have other links.");
         }
         if info.is_dir() {
             ensure!(
@@ -64,10 +98,6 @@ fn check_location(path: &Path) -> Result<()> {
                 ensure!(
                     info.uid() == owner && info.mode() & 0o077 == 0,
                     "Private files and directories must have owner-only access."
-                );
-                ensure!(
-                    !info.is_file() || info.nlink() == 1,
-                    "Private files cannot have other links."
                 );
             } else {
                 let shared = info.mode() & 0o022 != 0 && info.mode() & 0o1000 == 0;

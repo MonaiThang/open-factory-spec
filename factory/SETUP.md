@@ -475,6 +475,9 @@ SSH or HTTPS. Each registered checkout needs a commit on `HEAD`. Use the
 absolute root and a single `origin` URL for each checkout. Only the
 selected profile's repositories need to be present on this machine.
 
+The runner rejects additional hard links to `settings.yaml`,
+`repositories.yaml` or `runs.sqlite3` on Unix and Windows. If it reports
+one, check the other file locations with the owner before removing any links.
 On Windows, confirm the inherited access rules in step 3 before continuing.
 The runner checks Unix permissions but cannot verify Windows ACLs.
 
