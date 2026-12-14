@@ -17,6 +17,14 @@ requires a new decision. A stopped run cannot dispatch more work.
 Approval covers one step. It grants no permission to push, merge, deploy
 or send messages.
 
+For specialist changes, preserve the validated trigger or skill from intake
+through research, retries, revisions at either gate and resumed sessions.
+Show the owner the selection privately alongside each plan revision.
+Bind approval to that revision and selection. Pass the selection only to
+automation after approval. Before each automation attempt, repeat the
+intake checks for the trigger or skill. If the selection is missing,
+changed or no longer authorised, pause for fresh validation and approval.
+
 Use local dispatch records to identify the tool that produced each result.
 For each run, keep a set of tool IDs that created or changed the diff or
 artefact. Include contributions from partial attempts. Preserve the set

@@ -88,13 +88,43 @@ class DefinitionTest(unittest.TestCase):
 
     def test_planner_receives_the_checkout_and_base_from_intake(self):
         intake = self.stages["intake"]
-        research = self.stages["research"]
         plan = self.stages["plan"]
         for item in ("isolated checkout", "pinned base revision"):
             self.assertIn(item, intake["outputs"].lower())
             self.assertIn(item, plan["inputs"].lower())
         self.assertIn("read-only", plan["inputs"].lower())
-        self.assertEqual(research["inputs"], "Approved internal search question.")
+
+    def test_specialist_selection_is_confirmed_before_automation(self):
+        selection = "validated trigger or skill"
+        intake = self.stages["intake"]["outputs"].lower()
+        self.assertIn(selection, intake)
+        self.assertIn("specialist changes only", intake)
+        self.assertIn("private run context", intake)
+
+        gate = self.stages["plan"]["gates"]["plan_decision"]
+        automation = self.stages["automation"]
+        self.assertIn(f"confirm the {selection} from intake", gate["prompt"].lower())
+        self.assertIn(f"{selection} from intake", automation["inputs"].lower())
+        self.assertIn("confirmed for this revision", automation["inputs"].lower())
+
+        foreman = self.read_file(f"workers/{self.blueprint['worker']}/worker.md")
+        instructions = " ".join(foreman.split())
+        self.assertIn(
+            f"preserve the {selection} from intake through research, retries, "
+            "revisions at either gate and resumed sessions",
+            instructions,
+        )
+        self.assertIn("only to automation after approval", instructions)
+
+        self.assertEqual(
+            self.stages["research"]["inputs"], "Approved internal search question."
+        )
+        private_details = r"\b(?:triggers?|skills?|event references?|event details)\b"
+        for name in ("plan", "implement", "review"):
+            self.assertNotRegex(
+                self.stages[name]["inputs"].lower(), private_details, name
+            )
+        self.assertNotRegex(automation["outputs"].lower(), private_details)
 
     def test_each_change_requires_two_human_decisions(self):
         self.assertEqual(self.blueprint["start"]["to"], "intake")

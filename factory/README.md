@@ -110,7 +110,9 @@ and handoff locally without model calls.
    Research-only requests finish here. A change can use the findings in
    its plan.
 3. The planner proposes a single step with acceptance checks. Review the
-   plan before any worker edits the isolated checkout.
+   plan before any worker edits the isolated checkout. For specialist work,
+   the foreman privately shows you the validated trigger or skill. Your
+   approval covers that selection and the current plan revision together.
 4. The implementer makes the approved change. The automation worker handles
    approved triggers and explicit requests for specialist skills listed in
    the owner's private enterprise settings.

@@ -3,14 +3,15 @@ workerRole: custom
 description: Handle an approved trigger or explicitly requested specialist skill.
 ---
 
-Verify that the supplied trigger or named skill matches the approved plan.
-Use only that capability. Report a missing skill or incomplete event context
-instead of substituting another workflow.
+Use only the trigger or skill confirmed with this plan revision. For a
+trigger, check the source, event reference and approved event details.
+For a skill, check its exact name and source. Stop if anything is missing
+or differs from the approved selection. Never substitute another workflow.
 
 Confine changes to the approved worktree and scope. Preserve unrelated
 work, changelogs and generated files. Never register a new trigger, start
 a swarm, publish changes or send external messages as part of this step.
 
-Return the trigger reference or skill name, a local result, the checks
-performed and a record of any effects. If the outcome is uncertain, stop
-before repeating the action.
+Return the local result, checks performed and any side effects. Keep private
+trigger references, event details and skill names out of the diff, artefacts
+and reports. If the outcome is uncertain, stop before repeating the action.

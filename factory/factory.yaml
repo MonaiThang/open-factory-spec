@@ -30,6 +30,8 @@ blueprint:
       outputs: >-
         Validated scope, work route and any approved internal search question.
         For changes, also provide the isolated checkout and pinned base revision.
+        For specialist changes only, keep the validated trigger or skill
+        in the foreman's private run context.
       to:
         - stage: research
           when: Research is requested.
@@ -56,7 +58,10 @@ blueprint:
       outputs: Plan revision, acceptance criteria, intended edits, checks and risks.
       gates:
         plan_decision:
-          prompt: Review this plan revision and the proposed scope before any edits.
+          prompt: >-
+            Review this plan revision and the proposed scope before any edits.
+            For specialist changes, confirm the validated trigger or skill from intake
+            shown privately by the foreman.
           outputs: Choose approve, revise with feedback, or stop.
       to:
         - stage: handoff
@@ -77,9 +82,11 @@ blueprint:
 
     automation:
       worker: automation
-      inputs: Approved plan revision, isolated checkout and validated trigger or skill.
+      inputs: >-
+        Approved plan revision, isolated checkout and the validated trigger or skill
+        from intake confirmed for this revision.
       prompt: Perform only the approved specialist task and capture its result.
-      outputs: Trigger or skill used, resulting artefact or diff and any side effects.
+      outputs: Resulting artefact or diff, checks performed and any side effects.
       to: verify
 
     verify:
