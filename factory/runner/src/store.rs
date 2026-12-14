@@ -188,16 +188,16 @@ impl Store {
     }
 
     pub fn status(&self, id: Option<Uuid>) -> Result<()> {
-        let mut stmt = self
+        // Finish the read transaction before a slow terminal or pipe can block a writer.
+        let summaries = self
             .db
             .prepare(
                 "SELECT run_id, revision, state FROM plans p
-             WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
-               AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
-             ORDER BY rowid DESC",
+                 WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
+                   AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
+                 ORDER BY rowid DESC",
             )
-            .context("Cannot query run status.")?;
-        let rows = stmt
+            .context("Cannot query run status.")?
             .query_map(
                 params![self.profile.name(), id.map(|v| v.to_string())],
                 |row| {
@@ -208,20 +208,20 @@ impl Store {
                     ))
                 },
             )
-            .context("Cannot read run status.")?;
-        let mut found = false;
-        for row in rows {
-            let (raw, revision, state) = row.context("Invalid stored run.")?;
+            .context("Cannot read run status.")?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .context("Invalid stored run.")?;
+
+        if summaries.is_empty() {
+            ensure!(id.is_none(), "Unknown run in this profile.");
+            println!("No runs in {}.", self.profile.name());
+        }
+        for (raw, revision, state) in summaries {
             self.summary(
                 Uuid::parse_str(&raw).context("Invalid stored run ID.")?,
                 revision,
                 &state,
             );
-            found = true;
-        }
-        if !found {
-            ensure!(id.is_none(), "Unknown run in this profile.");
-            println!("No runs in {}.", self.profile.name());
         }
         Ok(())
     }

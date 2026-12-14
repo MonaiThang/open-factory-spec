@@ -286,6 +286,56 @@ fn run_ids_and_status_are_isolated_by_profile() {
 }
 
 #[test]
+fn paused_status_output_does_not_block_a_writer() {
+    use std::io::Read;
+    use std::time::Duration;
+
+    let fixture = Fixture::new();
+    fixture.init();
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    db.busy_timeout(Duration::ZERO).unwrap();
+    // Produce more than 1 MiB of summaries so the pipe fills before status exits.
+    const RUNS: usize = 20_000;
+    db.execute(
+        "WITH RECURSIVE runs(n) AS (
+             VALUES(1) UNION ALL SELECT n + 1 FROM runs WHERE n < ?1
+         )
+         INSERT INTO plans (run_id, revision, profile, checkout, repository, base, plan, digest)
+         SELECT printf('00000000-0000-4000-8000-%012x', n), 1, 'enterprise', '', '', '', X'', ''
+         FROM runs",
+        [RUNS],
+    )
+    .unwrap();
+
+    let mut status = fixture
+        .command()
+        .arg("status")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Wait for output to start, then leave the pipe unread until the write returns.
+    status
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut [0])
+        .unwrap();
+    let update = db.execute("UPDATE plans SET state='stopped' WHERE rowid=1", []);
+    assert!(
+        status.try_wait().unwrap().is_none(),
+        "status already exited"
+    );
+    let snapshot = status.wait_with_output().unwrap();
+
+    assert_eq!(update.unwrap(), 1);
+    assert!(snapshot.status.success(), "{}", text(&snapshot.stderr));
+    let summaries = String::from_utf8(snapshot.stdout).unwrap();
+    assert_eq!(summaries.lines().count(), RUNS);
+    assert!(summaries.lines().all(|line| line.ends_with("pending")));
+}
+
+#[test]
 fn concurrent_starts_persist_distinct_run_ids() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");
