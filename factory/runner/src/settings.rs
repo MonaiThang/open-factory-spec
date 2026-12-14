@@ -97,6 +97,24 @@ fn parse_registry(yaml: &str) -> Result<Registry> {
     Ok(serde_yaml_ng::from_value(document)?)
 }
 
+// A migrated registry can retain Unix, Windows drive or UNC paths. Never
+// resolve a foreign path relative to the runner's working directory.
+fn is_absolute_on_supported_system(path: &str) -> bool {
+    if path.starts_with('/') {
+        return true;
+    }
+    if let [drive, b':', b'/' | b'\\', ..] = path.as_bytes() {
+        return drive.is_ascii_alphabetic();
+    }
+    let Some(unc) = path.strip_prefix(r"\\") else {
+        return false;
+    };
+    let mut parts = unc.split(['\\', '/']);
+    let server = parts.next().unwrap_or_default();
+    let share = parts.next().unwrap_or_default();
+    !server.is_empty() && !share.is_empty()
+}
+
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
@@ -122,15 +140,25 @@ impl Settings {
                 } = entry;
                 ensure!(
                     matches!(code_forge.as_str(), "github" | "bitbucket" | "gitlab")
-                        && path.is_absolute()
                         && [owner.as_str(), name.as_str()]
                             .iter()
                             .all(|s| !s.is_empty() && s.trim() == *s),
-                    "Each registration needs a supported forge, owner, name and absolute path."
+                    "Each registration needs a supported forge, owner and name."
                 );
                 let identity = format!("{code_forge}/{owner}/{name}").to_lowercase();
-                // The inactive profile may refer to a checkout on another machine.
-                let path = dunce::canonicalize(&path).unwrap_or(path);
+                let path = if path.is_absolute() {
+                    dunce::canonicalize(&path).unwrap_or(path)
+                } else {
+                    ensure!(
+                        group != profile,
+                        "Use an absolute path for this machine in the selected profile."
+                    );
+                    ensure!(
+                        path.to_str().is_some_and(is_absolute_on_supported_system),
+                        "Each registration needs an absolute path."
+                    );
+                    path
+                };
                 ensure!(
                     paths.insert(path.clone()) && identities.insert(identity.clone()),
                     "Register each repository and path once across profiles."

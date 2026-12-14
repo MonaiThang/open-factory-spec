@@ -405,6 +405,95 @@ fn run_ids_and_status_are_isolated_by_profile() {
     assert!(!text(&status.stdout).contains("private experiment plan"));
 }
 
+#[cfg(windows)]
+const FOREIGN_CHECKOUT: &str = "/home/example/projects/demo";
+#[cfg(not(windows))]
+const FOREIGN_CHECKOUT: &str = "C:/Projects/demo";
+
+#[test]
+fn a_migrated_registry_requires_local_paths_only_for_the_selected_profile() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    let personal = fixture.repo("personal", "personal-demo");
+    let mut old_personal = personal.config();
+    old_personal["path"] = json!(FOREIGN_CHECKOUT);
+    fixture.set_repositories(&[work.config()], &[old_personal]);
+    fixture.init();
+    let id = fixture.start(&work, "work proposal");
+    assert!(fixture.status(Some(&id)).status.success());
+
+    fixture.set_profile("experiment");
+    let error = fixture.init_error();
+    assert!(error.contains("absolute path"), "{error}");
+    assert!(!error.contains(FOREIGN_CHECKOUT));
+    assert!(!fixture.state.join("experiment").exists());
+
+    let mut old_work = work.config();
+    old_work["path"] = json!(FOREIGN_CHECKOUT);
+    fixture.set_repositories(&[old_work], &[personal.config()]);
+    fixture.init();
+    assert!(!fixture.status(Some(&id)).status.success());
+    assert!(text(&fixture.status(None).stdout).contains("No runs in experiment"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inactive_windows_paths_are_not_resolved_from_the_working_directory() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    for path in [
+        FOREIGN_CHECKOUT,
+        r"D:\Projects\demo",
+        r"\\server\share\demo",
+    ] {
+        // Resolving the foreign path on Unix would incorrectly duplicate the local checkout.
+        let alias = fixture.home.join(path);
+        create_private_dirs(alias.parent().unwrap());
+        std::os::unix::fs::symlink(&work.path, alias).unwrap();
+        let mut other = work.config();
+        other["name"] = json!("other");
+        other["path"] = json!(path);
+        fixture.set_repositories(&[work.config()], &[other]);
+        let result = fixture
+            .command()
+            .current_dir(&fixture.home)
+            .arg("init")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", text(&result.stderr));
+    }
+}
+
+#[test]
+fn inactive_registrations_still_require_absolute_paths_and_distinct_repositories() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    let mut other = work.config();
+    other["name"] = json!("other");
+    for path in [
+        "",
+        "relative/checkout",
+        r"C:checkout",
+        r"\checkout",
+        r"\\server",
+        "1:/checkout",
+    ] {
+        other["path"] = json!(path);
+        fixture.set_repositories(&[work.config()], std::slice::from_ref(&other));
+        assert!(fixture.init_error().contains("absolute path"), "{path:?}");
+    }
+
+    other["path"] = json!(work.path);
+    fixture.set_repositories(&[work.config()], std::slice::from_ref(&other));
+    assert!(fixture.init_error().contains("once across profiles"));
+
+    other["path"] = json!(FOREIGN_CHECKOUT);
+    other["name"] = json!("WORK-DEMO");
+    fixture.set_repositories(&[work.config()], &[other]);
+    assert!(fixture.init_error().contains("once across profiles"));
+    assert!(!fixture.state.exists());
+}
+
 #[test]
 fn paused_status_output_does_not_block_a_writer() {
     use std::io::Read;

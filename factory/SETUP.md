@@ -395,8 +395,9 @@ Free providers may retain inputs.
 ## 5. Register approved checkouts
 
 Ask for the profile and absolute path of each checkout. On a replacement
-computer, use the owner's private repository list as a reference. Resolve every
-path again. Never infer permission from the contents of a parent directory.
+computer, use the owner's private repository list as a reference. Resolve
+each path again before using its profile. Never infer permission from the
+contents of a parent directory.
 
 For each supplied path, set `checkout='/home/example/work/example-service'`
 in a Unix shell or `$checkout = 'C:/Users/example/work/example-service'` in
@@ -425,6 +426,12 @@ an example is `'/home/example/work/example-service'`. On Windows, use
 `'C:/Users/example/work/example-service'`. Keep the single quotes in YAML.
 Double any apostrophe inside a quoted path.
 Do not copy a drive letter into a WSL path or use shell variables in YAML.
+
+When migrating between operating systems, you can keep the inactive
+profile's absolute Unix, Windows drive or UNC paths in the registry.
+Before selecting that profile, verify its checkouts with Git on this
+machine and update the paths with the owner's approval. The runner still
+checks both lists for relative paths and duplicate registrations.
 
 Use the same fields for a personal repository under `experiment`. Include
 both profile lists. Write `[]` for an unused profile, as shown above.
@@ -468,7 +475,7 @@ report the reason and mark validation incomplete.
 Repeat the permission checks from step 3 for both YAML files. On Unix,
 run `ls -l "$config/settings.yaml"` too. On Windows, include
 `(Join-Path $config 'settings.yaml')` in `$paths` before calling `Get-Acl`.
-Verify each registered path and check for overlap between profiles.
+Verify each path in the requested profiles and check both lists for overlap.
 
 ### Initialise the selected profile
 
