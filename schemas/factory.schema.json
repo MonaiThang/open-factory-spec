@@ -241,20 +241,30 @@
     },
     "blueprint": {
       "type": "object",
-      "required": [
-        "worker",
-        "start",
-        "stages"
-      ],
       "additionalProperties": false,
       "patternProperties": {
         "^x-": {}
       },
-      "description": "Explicit multi-stage workflow graph for the Factory. A stage is either a leaf with a prompt or a nested scope with its own start and stages.",
+      "description": "The Factory workflow, either an inline graph or an extension of a shared blueprint.",
       "properties": {
+        "extends": {
+          "$ref": "common.schema.json#/$defs/sharedBlueprintRef"
+        },
+        "params": {
+          "$ref": "#/$defs/blueprintImportParams"
+        },
+        "staffing": {
+          "$ref": "#/$defs/blueprintImportStaffing"
+        },
+        "workers": {
+          "$ref": "#/$defs/blueprintImportWorkers"
+        },
+        "gateOverrides": {
+          "$ref": "#/$defs/blueprintImportGateOverrides"
+        },
         "worker": {
           "$ref": "common.schema.json#/$defs/nonEmptyString",
-          "description": "Directory name of the worker that drives the root scope (must be the foreman worker)."
+          "description": "Local worker name or shared worker reference. Must resolve to the Factory's foreman."
         },
         "start": {
           "$ref": "#/$defs/blueprintStart"
@@ -262,7 +272,119 @@
         "stages": {
           "$ref": "#/$defs/blueprintStages"
         }
+      },
+      "if": {
+        "required": [
+          "extends"
+        ]
+      },
+      "then": {
+        "properties": {
+          "worker": false,
+          "start": false,
+          "stages": false
+        }
+      },
+      "else": {
+        "required": [
+          "worker",
+          "start",
+          "stages"
+        ],
+        "properties": {
+          "params": false,
+          "staffing": false,
+          "workers": false,
+          "gateOverrides": false
+        }
       }
+    },
+    "blueprintImportParams": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/blueprintStageName"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "$ref": "common.schema.json#/$defs/nonEmptyString"
+        },
+        "additionalProperties": {
+          "oneOf": [
+            {
+              "$ref": "common.schema.json#/$defs/promptParam"
+            },
+            {
+              "const": {
+                "text": ""
+              }
+            }
+          ]
+        }
+      },
+      "description": "Prompt parameter values keyed by imported leaf stage name, then by parameter name."
+    },
+    "blueprintImportStaffing": {
+      "type": "object",
+      "propertyNames": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/blueprintStageName"
+          },
+          {
+            "const": "foreman"
+          }
+        ]
+      },
+      "additionalProperties": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString"
+      },
+      "description": "Worker overrides keyed by imported stage name; foreman selects the imported scope's root worker."
+    },
+    "blueprintImportWorkers": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "common.schema.json#/$defs/sharedWorkerName"
+      },
+      "additionalProperties": {
+        "$ref": "common.schema.json#/$defs/nonEmptyString",
+        "pattern": "^[^/@\\\\\\r\\n]+$"
+      },
+      "description": "Local worker directory names keyed by unversioned shared worker name."
+    },
+    "blueprintImportGateOverrides": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/blueprintStageName"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": {
+          "pattern": "^\\S(?:[^/]*\\S)?$",
+          "not": {
+            "pattern": "/"
+          }
+        },
+        "additionalProperties": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "when": {
+              "type": "string"
+            },
+            "prompt": {
+              "$ref": "common.schema.json#/$defs/nonEmptyString"
+            },
+            "outputs": {
+              "$ref": "common.schema.json#/$defs/nonEmptyString"
+            }
+          }
+        }
+      },
+      "description": "Gate patches keyed by imported stage and gate. Null removes a gate."
     },
     "blueprintStages": {
       "type": "object",
@@ -355,14 +477,13 @@
     "blueprintStage": {
       "type": "object",
       "required": [
-        "worker",
         "to"
       ],
       "additionalProperties": false,
       "patternProperties": {
         "^x-": {}
       },
-      "description": "One stage in a blueprint scope. Must declare either prompt (a leaf stage) or both start and stages (a nested scope).",
+      "description": "One stage in a blueprint scope: a leaf, an inline nested scope, or an imported scope.",
       "properties": {
         "displayName": {
           "$ref": "common.schema.json#/$defs/nullableNonEmptyString",
@@ -374,7 +495,22 @@
         },
         "worker": {
           "$ref": "common.schema.json#/$defs/nonEmptyString",
-          "description": "Directory name of the worker executing this stage. Same-worker stages run inline; different-worker stages dispatch as child runs."
+          "description": "Local worker name or shared worker reference. Same-worker stages run inline; different-worker stages dispatch as child runs."
+        },
+        "extends": {
+          "$ref": "common.schema.json#/$defs/sharedBlueprintRef"
+        },
+        "params": {
+          "$ref": "#/$defs/blueprintImportParams"
+        },
+        "staffing": {
+          "$ref": "#/$defs/blueprintImportStaffing"
+        },
+        "workers": {
+          "$ref": "#/$defs/blueprintImportWorkers"
+        },
+        "gateOverrides": {
+          "$ref": "#/$defs/blueprintImportGateOverrides"
         },
         "inputs": {
           "type": "string",
@@ -429,38 +565,50 @@
           "$ref": "#/$defs/blueprintStages"
         }
       },
-      "oneOf": [
-        {
-          "required": [
-            "prompt"
-          ],
-          "not": {
-            "anyOf": [
-              {
-                "required": [
-                  "start"
-                ]
-              },
-              {
-                "required": [
-                  "stages"
-                ]
-              }
-            ]
-          }
+      "if": {
+        "required": [
+          "extends"
+        ]
+      },
+      "then": {
+        "properties": {
+          "worker": false,
+          "prompt": false,
+          "start": false,
+          "stages": false
+        }
+      },
+      "else": {
+        "required": [
+          "worker"
+        ],
+        "properties": {
+          "params": false,
+          "staffing": false,
+          "workers": false,
+          "gateOverrides": false
         },
-        {
-          "required": [
-            "start",
-            "stages"
-          ],
-          "not": {
+        "oneOf": [
+          {
             "required": [
               "prompt"
-            ]
+            ],
+            "properties": {
+              "start": false,
+              "stages": false
+            }
+          },
+          {
+            "required": [
+              "start",
+              "stages"
+            ],
+            "properties": {
+              "prompt": false
+            }
           }
-        }
-      ]
+        ]
+      }
     }
   }
 }

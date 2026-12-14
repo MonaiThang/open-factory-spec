@@ -3,6 +3,41 @@
   "title": "Shared Open Factory Spec Definitions (0.2.0)",
   "description": "Reusable definitions shared across Open Factory Spec 0.2.0 documents.",
   "$defs": {
+    "sharedBlueprintRef": {
+      "type": "string",
+      "pattern": "^warp/[a-z0-9][a-z0-9_-]*@[^@\\s][^@\\r\\n]*$",
+      "description": "Versioned shared blueprint reference: warp/<name>@<selector>. The runtime validates the version selector."
+    },
+    "sharedWorkerRef": {
+      "type": "string",
+      "pattern": "^warp/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*@[^@\\s][^@\\r\\n]*$",
+      "description": "Versioned shared worker reference: warp/<roster>/<name>@<selector>. The runtime validates the version selector."
+    },
+    "sharedWorkerName": {
+      "type": "string",
+      "pattern": "^warp/[a-z0-9][a-z0-9_-]*/[a-z0-9][a-z0-9_-]*$",
+      "description": "Unversioned shared worker name, for worker replacements."
+    },
+    "promptParam": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/nonEmptyString"
+        },
+        {
+          "type": "object",
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/nonEmptyString"
+            }
+          }
+        }
+      ],
+      "description": "A string to select a choice or supply text, or an explicit text object for a text slot."
+    },
     "nonEmptyString": {
       "type": "string",
       "minLength": 1,
@@ -64,7 +99,7 @@
         "custom",
         null
       ],
-      "description": "Role of a worker in the Factory. Exactly one worker in a Factory tree must declare foreman. Omitting or setting null resolves to custom."
+      "description": "Role of a worker in the Factory. Exactly one effective worker must be the foreman after resolving shared components. Omission inherits from a shared worker when present, otherwise defaults to custom; null defaults to custom."
     },
     "secretName": {
       "$ref": "#/$defs/nonEmptyString",
