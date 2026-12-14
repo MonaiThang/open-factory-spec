@@ -126,8 +126,9 @@ replacing `codex` with the command name. Confirm the result points to the
 intended tool in the selected environment.
 
 For missing tools, use the vendor's installation instructions with the
-owner's approval. Let the owner sign in through each tool. Never ask for
-tokens in chat or copy credentials from another machine.
+owner's approval. Check for command name conflicts before installing.
+Let the owner sign in through each tool. Never ask for tokens in chat
+or copy credentials from another machine.
 
 | Profile | Command | Use |
 | --- | --- | --- |
@@ -141,10 +142,39 @@ On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
 musl, report Grok tasks as unavailable. On native Windows, use the standalone
 OpenCode CLI binary for the machine's architecture.
 
-For enterprise tools, preserve native model settings. Verify that the
-Atlassian CLI includes `acli rovodev`. Check that Grok can find the required
-skills. Record any missing skill as a blocker for that task. A binary
-named `grok-build` may point to an editor. Check the actual `grok` executable.
+### Verify enterprise tools
+
+Preserve native model settings. The first Rovo Dev command can download a
+plug-in for the current Atlassian CLI version. Confirm approval before
+that download. Run these checks locally without submitting a prompt.
+Report only versions and sign-in status. Keep account details and
+configuration output private.
+
+| Tool | Check | If the check fails |
+| --- | --- | --- |
+| Codex | `codex --version` and `codex login status` | For a configuration error, check other installed versions first. For a missing sign-in, ask the owner to run `codex login` with the selected executable. |
+| Claude Code | `claude --version` and `claude auth status` | Ask the owner to run `claude auth login` if signed out. |
+| Rovo Dev | `acli rovodev --version` and `acli rovodev auth status` | If unauthorised, ask the owner to run `acli rovodev auth login`. |
+| Grok Build | `grok --version`, `grok whoami` and `grok inspect` | Read the sign-in message. `grok whoami` can exit successfully while signed out. Ask the owner to run `grok login` if needed. |
+
+If Codex rejects a configured reasoning level, list installed versions with
+`type -a codex` in Bash or Zsh, or `Get-Command codex -All` in PowerShell.
+On macOS the ChatGPT app can include a newer CLI. Check each candidate
+with its full path and record the compatible one in step 4. After any
+sign-in, repeat the corresponding status check.
+
+On macOS, `grok-build` can launch Cursor. The official Grok installer
+can also replace an existing `agent` command. If that name is taken, use
+a temporary home for the installer's command links, keep `GROK_HOME`
+pointed at the owner's Grok directory, and link only `grok` into the user's
+bin directory. Verify the original `agent` still resolves to the same tool.
+
+Compare the skills in `grok inspect` with the owner's approved list in
+step 4. Grok searches `~/.agents/skills/` and `~/.grok/skills/`. Installation
+alone does not grant approval. Keep skill names and inspection output private.
+Report the number of missing or disabled skills.
+
+### Verify experiment tools
 
 For experiments, use a personal environment without work credentials,
 internal integrations, or enterprise skills. Compare the [pricing table](https://opencode.ai/docs/console/models/#pricing)
@@ -232,7 +262,35 @@ Git. Exclude credentials, run history, databases, and approvals.
 Review the transferred files locally. Merge only the settings and skills
 the owner selects into `$config/settings.yaml` and `$config/skills/`.
 Keep a private backup of each existing file before editing it. If no files
-are available, skip the optional settings and register checkouts from scratch.
+are available, create the settings below and register checkouts from scratch.
+
+### Record the selected profile
+
+Record the owner's default profile in `$config/settings.yaml`. Use
+`enterprise` or `experiment`. If both are requested, confirm the default.
+Omit `executables` unless a tool needs a machine-specific path. Recheck
+any paths copied from another computer. This example selects the Codex CLI
+bundled with ChatGPT on macOS.
+
+```yaml
+profile: enterprise
+specialistSkills:
+  enterprise:
+    grok-build: []
+executables:
+  codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+```
+
+Use the same private permissions as `repositories.yaml`. On Unix, if the
+file is missing, run `(umask 077 && touch "$config/settings.yaml")` before
+editing it. Until the runner is available, use the recorded path explicitly
+for checks. This file does not change the shell's command search order.
+
+For enterprise use, add only the exact skill names the owner approves to
+`specialistSkills.enterprise.grok-build` in this private file. Check each
+name against `grok inspect` on this machine. A missing or empty list means
+no specialist skills are approved. Keep this section out of experiment
+settings and never copy skill names into the public checkout.
 
 ## 5. Register approved checkouts
 
@@ -280,7 +338,9 @@ git ls-files --error-unmatch factory/SETUP.md
 ```
 
 Confirm setup left the checkout unchanged and Git tracks the guide.
-Repeat the permission checks from step 4 after restoring or editing files.
+Repeat the permission checks from step 4 for both YAML files. On Unix,
+run `ls -l "$config/settings.yaml"` too. On Windows, include
+`(Join-Path $config 'settings.yaml')` in `$paths` before calling `Get-Acl`.
 Verify each registered path and check for overlap between profiles.
 
 Report the branch, upstream counts, number of approved repositories per
