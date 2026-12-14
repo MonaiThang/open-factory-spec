@@ -117,14 +117,22 @@ fn is_absolute_on_supported_system(path: &str) -> bool {
     !server.is_empty() && !share.is_empty()
 }
 
-// Compare Windows drive and share paths without opening them. Keep the
-// original spelling for Git and for case-sensitive Unix paths.
+// Compare Windows paths without opening them. Mapping one UTF-16 code unit
+// at a time prevents full Unicode expansions such as ß to SS.
 fn path_key(path: &Path) -> PathBuf {
-    if cfg!(windows)
-        && path.is_absolute()
-        && let Some(value) = path.to_str()
-    {
-        return PathBuf::from(value.to_uppercase());
+    #[cfg(windows)]
+    if path.is_absolute() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Wdk::System::SystemServices::RtlUpcaseUnicodeChar;
+
+        let key: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            // SAFETY: The function accepts any single UTF-16 code unit by value.
+            .map(|unit| unsafe { RtlUpcaseUnicodeChar(unit) })
+            .collect();
+        return PathBuf::from(OsString::from_wide(&key));
     }
     path.to_owned()
 }
@@ -270,9 +278,14 @@ mod tests {
         for (first, second) in [
             (r"C:\PROJECTS\DÉMO", "c:/projects/démo"),
             (r"\\Server\Share\Demo", r"\\server\share/demo"),
+            (r"\\Server\Share\Straße", r"\\server\share/straße"),
         ] {
             assert_eq!(path_key(Path::new(first)), path_key(Path::new(second)));
         }
+        assert_ne!(
+            path_key(Path::new(r"\\server\share\straße")),
+            path_key(Path::new(r"\\server\share\strasse")),
+        );
     }
 
     #[test]

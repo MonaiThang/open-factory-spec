@@ -517,6 +517,24 @@ fn active_checkout_conflicts_with_either_registered_or_resolved_path() {
 }
 
 #[test]
+fn unicode_expansions_do_not_merge_distinct_checkout_paths() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("strasse", "work-demo");
+    let mut other = work.config();
+    other["name"] = json!("personal-demo");
+    other["path"] = json!(fixture.home.join("straße"));
+    fixture.set_repositories(&[work.config()], std::slice::from_ref(&other));
+    fixture.init();
+
+    other["path"] = json!(fixture.home.join("STRASSE"));
+    fixture.set_repositories(&[work.config()], &[other]);
+    #[cfg(windows)]
+    assert!(fixture.init_error().contains("once across profiles"));
+    #[cfg(unix)]
+    fixture.init();
+}
+
+#[test]
 fn inactive_registrations_still_require_absolute_paths_and_distinct_repositories() {
     let fixture = Fixture::new();
     let work = fixture.repo("work", "work-demo");
