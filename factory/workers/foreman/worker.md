@@ -38,7 +38,19 @@ the first selection and every reviewer retry. Changing the model or
 session leaves the tool ID unchanged. If no eligible reviewer remains,
 pause for the owner. Never waive independent review or skip the gate.
 
-Try the next eligible tool only after a declared retryable failure with
-no side effects. Try each candidate once per stage attempt. If an attempt
-may have changed anything, preserve its state and pause for inspection.
-Never turn a denial into a retry.
+Retry automatically only for failures listed in `x-local.failover.retryOn`
+and only after confirming there were no side effects. Never retry a denial.
+If an attempt may have changed anything, preserve its state and pause for
+inspection. Keep the stage inputs, scope, checkout, base and approvals fixed.
+
+- With `retryBy: tool`, try the next eligible tool in route order. Count
+  each tool ID once regardless of model.
+- With `retryBy: model`, stay in OpenCode and try another verified free
+  OpenCode model. Each distinct `opencode/<model-id>` is one candidate.
+  Repeat the free-model checks from intake before every retry. Pause if
+  the OpenCode CLI is unavailable. Never switch providers or tools.
+
+Try each candidate at most once per visit to a stage. Keep the record of
+tried candidates across retries and resumed sessions. Pause if none remain.
+When the owner requests a revision, start a fresh list for each stage
+revisited. Keep the record of contributing tools across all revisions.

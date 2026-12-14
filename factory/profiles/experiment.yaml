@@ -3,6 +3,7 @@ routes:
   implementer: [opencode]
   reviewer: [opencode]
 
+retryBy: model
 review: fresh-session
 models:
   source: opencode

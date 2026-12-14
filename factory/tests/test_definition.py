@@ -205,14 +205,44 @@ class DefinitionTest(unittest.TestCase):
         self.assertEqual(work["review"], "different-tool")
         self.assertEqual(personal["models"]["source"], "opencode")
         self.assertIs(personal["models"]["freeOnly"], True)
-        for key in ("pricing", "catalogue"):
-            self.assertTrue(personal["models"][key].startswith("https://opencode.ai/"))
+        self.assertEqual(
+            personal["models"]["pricing"],
+            "https://opencode.ai/docs/console/models/#pricing",
+        )
+        self.assertEqual(
+            personal["models"]["catalogue"], "https://opencode.ai/inference/v1/models"
+        )
         self.assertEqual(personal["review"], "fresh-session")
         self.assertEqual(
             personal["routes"],
             {worker: ["opencode"] for worker in ("planner", "implementer", "reviewer")},
         )
-        self.assertIs(self.local["failover"]["requireNoSideEffects"], True)
+
+    def test_failover_switches_tools_at_work_and_free_models_in_experiments(self):
+        failover = self.local["failover"]
+        self.assertCountEqual(
+            failover["retryOn"], ["unavailable", "rate-limited", "transient-error"]
+        )
+        self.assertIs(failover["requireNoSideEffects"], True)
+        retry_by = {
+            name: load_yaml(self.read_file(path)).get("retryBy")
+            for name, path in self.local["profiles"].items()
+        }
+        self.assertEqual(retry_by, {"enterprise": "tool", "experiment": "model"})
+
+        foreman = self.read_file(f"workers/{self.blueprint['worker']}/worker.md")
+        instructions = " ".join(foreman.split())
+        self.assertIn("next eligible tool in route order", instructions)
+        self.assertIn("another verified free OpenCode model", instructions)
+        self.assertIn("each candidate at most once per visit to a stage", instructions)
+        self.assertIn("across retries and resumed sessions", instructions)
+
+        intake = self.read_file(self.stages["intake"]["prompt"]["file"])
+        checks = " ".join(intake.split())
+        self.assertIn("before every retry", checks)
+        self.assertIn("zero input, output, cache and other applicable charges", checks)
+        self.assertIn("Pin a verified free model for every call", checks)
+        self.assertIn("Stop if prices are unknown, a paid fallback is possible", checks)
 
 
 if __name__ == "__main__":

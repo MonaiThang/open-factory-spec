@@ -416,12 +416,17 @@ Require one matching entry with `type` set to `chat` and
 `cost.text.input.price`, `cost.text.output.price` and every applicable
 cache or other usage charge are zero. A free label alone is insufficient.
 
+Repeat these checks for each model you intend to use. One verified model
+is enough to start. Automatic retries need another verified free OpenCode
+model. If none remains, the planned workflow pauses.
+
 Check [model defaults](https://opencode.ai/docs/models/) and overrides for
-session titles, summaries, subagents and retries. OpenCode can select another
-model if the default becomes unavailable. Require a verified free model for
-every call. If a price is unclear, a model is missing or paid fallback is
-possible, leave experiments disabled. Recheck before each run and retry.
-Free providers may retain inputs.
+session titles, summaries and subagents. OpenCode can select another model
+if the default becomes unavailable. Require an explicit verified free model
+for every call. Leave experiments disabled if prices cannot be verified or
+the CLI could silently switch to an unverified or paid model. The foreman
+must recheck eligibility before each run and retry. Free providers may
+retain inputs.
 
 ## 5. Register approved checkouts
 

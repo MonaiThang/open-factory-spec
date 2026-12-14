@@ -5,6 +5,7 @@ routes:
   automation: [grok-build]
   reviewer: [claude-code, codex]
 
+retryBy: tool
 review: different-tool
 models:
   source: native

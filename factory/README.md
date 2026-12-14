@@ -139,10 +139,16 @@ Do not carry history, approvals, credentials or skills across profiles.
 | Trigger or specialist task | Grok Build only | Unavailable |
 | Review | Claude Code, then Codex, excluding all contributors across revisions | OpenCode in a new session |
 
-Routes list candidates in order. A missing route makes that capability
-unavailable. On a retryable failure, try the next eligible candidate only
-if the previous attempt had no side effects. Pause on uncertainty or
-exhaustion.
+Routes list the tools available for each role. The foreman retries
+automatically only after an availability failure, rate limit or transient
+error with no side effects. A denial ends retries. If the effects are
+uncertain or no eligible candidate remains, the foreman pauses.
+
+The profile's `retryBy` setting determines what changes on a retry.
+Enterprise tries the next eligible tool in route order. Experiments keep
+OpenCode and try a different verified free model. Each candidate gets one
+attempt per visit to a stage. Resuming a run preserves that limit. A
+revision request starts a new visit to planning.
 
 For enterprise review, the foreman excludes every tool that contributed
 to the diff or artefact before selecting a reviewer and on every retry.
@@ -155,9 +161,9 @@ Enterprise tools use their native model settings. For experiments, select
 an explicit `opencode/<model-id>` from the intersection of the
 [free pricing rows](https://opencode.ai/docs/console/models/#pricing)
 and the [available models](https://opencode.ai/docs/console/api/models/).
-Apply the same zero-cost requirement to background calls and retries.
-If a free model becomes unavailable, only another verified free model is
-eligible. Never switch to an enterprise tool.
+Repeat the [free-model checks](SETUP.md#verify-free-opencode-models-for-experiments)
+before each retry. Apply the same zero-cost requirement to background
+calls. Never switch to an enterprise tool or allow a paid fallback.
 
 ## Check compatibility with Warp
 

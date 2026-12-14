@@ -30,11 +30,15 @@
    and supply the same base revision on every attempt, including after
    research or a revision request at either gate.
 
-For a `freeOnly` profile, verify the model policy before dispatch and
-again before every retry. Use only tool-capable chat models on the pricing
-page and in the live catalogue. Require zero input, output and applicable
-cache charges. Bind an explicit provider and model for every call, including
-session titles, summaries and subagents. Stop if prices are unknown or a
-paid fallback remains possible. Exclude enterprise context and credentials.
+For the `freeOnly` profile, use only available `opencode/<model-id>` chat
+models with tool support. Before dispatch and before every retry, verify
+the exact model against the free pricing rows and live catalogue. Require
+zero input, output, cache and other applicable charges. Exclude enterprise
+context and credentials.
+
+Pin a verified free model for every call, including session titles,
+summaries and subagents. The foreman controls retries. Stop if prices
+are unknown, a paid fallback is possible or OpenCode could silently
+substitute an unverified model.
 
 Ask for missing scope or conflicting instructions before starting work.
