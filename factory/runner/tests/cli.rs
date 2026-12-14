@@ -1081,6 +1081,25 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
 
 #[cfg(unix)]
 #[test]
+fn tty_review_rejects_a_redirected_checkout_with_the_same_origin_and_base() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start(&repo, "proposal");
+    let mut review = Terminal::review(&fixture, &id);
+
+    let moved = fixture.home.join("moved");
+    fs::rename(&repo.path, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &repo.path).unwrap();
+    fixture.init();
+    review.send(b"approve\n");
+    assert!(!review.wait().success());
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
+}
+
+#[cfg(unix)]
+#[test]
 fn tty_review_requires_unchanged_base_and_owner_can_stop() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");

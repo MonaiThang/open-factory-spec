@@ -129,6 +129,17 @@ fn path_key(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+// Python saved ordinary UNC paths. Rust returns the verbatim UNC prefix.
+// Resolving both paths would also accept a moved checkout behind a symlink.
+fn matches_legacy_unc(current: &Target, saved: &Target) -> bool {
+    let Some(unc) = current.path.strip_prefix(r"\\?\UNC\") else {
+        return false;
+    };
+    saved.path.strip_prefix(r"\\") == Some(unc)
+        && current.repository == saved.repository
+        && current.base == saved.base
+}
+
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
@@ -213,8 +224,9 @@ impl Settings {
     }
 
     pub fn verify_target(&self, saved: &Target) -> Result<()> {
+        let current = self.target(Path::new(&saved.path))?;
         ensure!(
-            self.target(Path::new(&saved.path))? == *saved,
+            current == *saved || (cfg!(windows) && matches_legacy_unc(&current, saved)),
             "The checkout, origin or base changed. Start a new run."
         );
         Ok(())
@@ -224,6 +236,33 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_unc_targets_allow_only_the_prefix_to_change() {
+        let target = |path: &str| Target {
+            path: path.into(),
+            repository: "github/acme/demo".into(),
+            base: "a".repeat(40),
+        };
+        let saved = target(r"\\server\share\Demo");
+        let mut current = target(r"\\?\UNC\server\share\Demo");
+        assert!(matches_legacy_unc(&current, &saved));
+        for changed in [
+            r"\\?\UNC\other\share\Demo",
+            r"\\?\UNC\server\other\Demo",
+            r"\\?\UNC\server\share\Other",
+            r"\\?\UNC\server\share\demo",
+            r"\\?\C:\server\share\Demo",
+        ] {
+            assert!(!matches_legacy_unc(&target(changed), &saved));
+        }
+        assert!(!matches_legacy_unc(&current, &target(r"server\share\Demo")));
+        current.repository = "github/acme/other".into();
+        assert!(!matches_legacy_unc(&current, &saved));
+        current.repository = saved.repository.clone();
+        current.base = "b".repeat(40);
+        assert!(!matches_legacy_unc(&current, &saved));
+    }
 
     #[cfg(windows)]
     #[test]
