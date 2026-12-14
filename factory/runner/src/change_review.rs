@@ -110,6 +110,8 @@ pub struct SavedReview {
     pub digest: String,
     pub state: String,
     pub feedback: Option<String>,
+    pub decided_at: Option<String>,
+    pub stopped_at: Option<String>,
 }
 
 fn show(output: &mut impl Write, plan: &Plan, report: &Report, saved: &SavedReview) -> Result<()> {
@@ -147,11 +149,22 @@ fn show(output: &mut impl Write, plan: &Plan, report: &Report, saved: &SavedRevi
     )
     .context("Cannot display the simulated change review.")?;
     if let Some(feedback) = &saved.feedback {
+        let requested = saved
+            .decided_at
+            .as_deref()
+            .context("Missing request time.")?
+            .escape_debug();
         writeln!(
             output,
-            "Feedback {feedback:?}\nUse revise to submit a replacement plan."
+            "Revision requested at {requested} UTC.\nFeedback {feedback:?}"
         )
         .context("Cannot display change feedback.")?;
+        if let Some(stopped) = &saved.stopped_at {
+            writeln!(output, "Run stopped at {} UTC.", stopped.escape_debug())
+        } else {
+            writeln!(output, "Use revise to submit a replacement plan.")
+        }
+        .context("Cannot display the revision request.")?;
     }
     output
         .flush()
@@ -202,6 +215,10 @@ fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
         "paused" => ask_to_stop(
             &mut output,
             "Press Enter to leave the review paused or type stop > ",
+        ),
+        "revision_requested" => ask_to_stop(
+            &mut output,
+            "Press Enter to keep the request open or type stop > ",
         ),
         _ => Ok(None),
     }

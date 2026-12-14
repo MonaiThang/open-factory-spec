@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{Decision, Plan, Store, digest, has_table};
 use crate::change_review::{Review, SavedReview};
@@ -18,6 +18,36 @@ fn review_digest(evidence: &str, contributors: &Contributors, review: &str) -> S
     )
 }
 
+fn has_request_stops(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('change_reviews') WHERE name='stopped_at')",
+        [],
+        |row| row.get(0),
+    )
+    .context("Cannot check change review storage.")
+}
+
+fn stop_change_request(tx: &Transaction<'_>, plan: &Plan, review: &SavedReview) -> Result<usize> {
+    // Only upgrade an older database as part of a committed stop. Its existing
+    // CHECK permits feedback only on an open request, so preserve it separately.
+    if !has_request_stops(tx)? {
+        tx.execute_batch(
+            "ALTER TABLE change_reviews ADD COLUMN stopped_at TEXT
+                 CHECK (stopped_at IS NULL OR state='stopped');
+             ALTER TABLE change_reviews ADD COLUMN stopped_feedback TEXT
+                 CHECK ((stopped_feedback IS NULL) = (stopped_at IS NULL));",
+        )
+        .context("Cannot update change review storage.")?;
+    }
+    tx.execute(
+        "UPDATE change_reviews SET state='stopped', stopped_at=CURRENT_TIMESTAMP,
+             stopped_feedback=feedback, feedback=NULL
+         WHERE run_id=? AND revision=? AND review_sha256=? AND state='revision_requested'",
+        params![plan.id.to_string(), plan.revision, review.digest],
+    )
+    .context("Cannot stop the change revision request.")
+}
+
 pub(super) fn load(
     db: &Connection,
     profile: Profile,
@@ -29,10 +59,17 @@ pub(super) fn load(
     if !has_table(db, "change_reviews")? {
         return Ok(None);
     }
+    let request_columns = if has_request_stops(db)? {
+        "COALESCE(feedback, stopped_feedback), stopped_at"
+    } else {
+        "feedback, NULL"
+    };
     let row = db
         .query_row(
-            "SELECT review, review_sha256, state, feedback FROM change_reviews
-             WHERE run_id=? AND revision=?",
+            &format!(
+                "SELECT review, review_sha256, state, decided_at, {request_columns}
+                 FROM change_reviews WHERE run_id=? AND revision=?"
+            ),
             params![plan.id.to_string(), plan.revision],
             |r| {
                 Ok((
@@ -40,12 +77,14 @@ pub(super) fn load(
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             },
         )
         .optional()
         .context("Cannot read the change review.")?;
-    let Some((raw, digest, state, feedback)) = row else {
+    let Some((raw, digest, state, decided_at, feedback, stopped_at)) = row else {
         return Ok(None);
     };
     let evidence = evidence.context("Missing reviewed evidence.")?;
@@ -64,11 +103,20 @@ pub(super) fn load(
             && (state != "approved" || review.may_approve()),
         "Invalid saved change decision."
     );
+    let has_request = state == "revision_requested" || stopped_at.is_some();
+    ensure!(
+        (stopped_at.is_none() || state == "stopped")
+            && has_request == feedback.is_some()
+            && (!has_request || (decided_at.is_some() && review.attempts.reviewer().is_some())),
+        "Invalid saved change revision request."
+    );
     Ok(Some(SavedReview {
         review,
         digest,
         state,
         feedback,
+        decided_at,
+        stopped_at,
     }))
 }
 
@@ -165,6 +213,8 @@ impl Store {
             digest,
             state: state.to_owned(),
             feedback: None,
+            decided_at: None,
+            stopped_at: None,
         });
         Ok(report)
     }
@@ -206,19 +256,22 @@ impl Store {
                 plan.id, plan.revision
             ));
         }
-        let expected = &displayed
+        let expected = displayed
             .change
             .as_ref()
-            .context("Missing displayed review.")?
-            .digest;
+            .context("Missing displayed review.")?;
         let saved = report
             .change
             .as_ref()
             .context("Missing simulated review.")?;
         ensure!(
-            &saved.digest == expected
+            saved.digest == expected.digest
+                && saved.state == expected.state
+                && saved.feedback == expected.feedback
+                && saved.decided_at == expected.decided_at
                 && (saved.state == "pending"
-                    || (saved.state == "paused" && matches!(decision, Decision::Stop))),
+                    || (matches!(saved.state.as_str(), "paused" | "revision_requested")
+                        && matches!(decision, Decision::Stop))),
             "This change review is stale."
         );
         let (state, feedback) = match decision {
@@ -232,8 +285,10 @@ impl Store {
             Decision::Revise(feedback) => ("revision_requested", Some(feedback)),
             Decision::Stop => ("stopped", None),
         };
-        let changed = tx
-            .execute(
+        let changed = if saved.state == "revision_requested" {
+            stop_change_request(&tx, plan, saved)?
+        } else {
+            tx.execute(
                 "UPDATE change_reviews SET state=?, feedback=?, decided_at=CURRENT_TIMESTAMP
                  WHERE run_id=? AND revision=? AND review_sha256=? AND state=?",
                 params![
@@ -241,11 +296,12 @@ impl Store {
                     feedback,
                     plan.id.to_string(),
                     plan.revision,
-                    expected,
+                    expected.digest,
                     saved.state
                 ],
             )
-            .context("Cannot save the change decision.")?;
+            .context("Cannot save the change decision.")?
+        };
         ensure!(changed == 1, "This change review is stale.");
         tx.commit().context("Cannot commit the change decision.")?;
         Ok(format!(

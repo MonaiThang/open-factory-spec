@@ -254,6 +254,12 @@ before deciding.
 | `revise` | Saves private feedback. Submit a replacement with `revise RUN-ID --plan "PLAN"`, approve the new plan with `review`, then repeat `prepare`, `simulate` and `review-change`. The same worktree and earlier contributors are retained. |
 | `stop` | Closes the run and preserves the evidence locally. |
 
+While a change revision request is open, run `review-change RUN-ID` again
+to see the feedback. Press Enter to keep the request open or type `stop`
+to close the run. Stopping preserves the plan approval, review, feedback
+and both timestamps. Reopen `review-change` to read them. Once stopped,
+the run cannot accept a replacement plan.
+
 If attribution is unknown or no reviewer succeeds, press Enter to keep the
 review paused or type `stop`. A failed Git check allows only `revise` or
 `stop`. The runner rechecks the worktree and saved evidence before saving

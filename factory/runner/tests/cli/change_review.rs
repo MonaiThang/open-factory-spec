@@ -127,12 +127,10 @@ fn killed_prompt_leaves_review_pending_and_stale_terminal_cannot_overwrite_appro
 }
 
 #[cfg(unix)]
-#[test]
-fn revision_request_requires_a_new_plan_approval_and_resimulation() {
+fn requested_change() -> (Fixture, String) {
     let (fixture, _repo, id) = super::simulation::prepared_workflow();
     let simulated = simulate(&fixture, &id);
     assert!(simulated.status.success(), "{}", text(&simulated.stderr));
-
     let mut review = Terminal::open(&fixture, "review-change", &id);
     let prompt = text(&review.output);
     assert!(
@@ -141,8 +139,175 @@ fn revision_request_requires_a_new_plan_approval_and_resimulation() {
     );
     assert_reviewer(&prompt, "codex");
     review.send(b"revise\nPlease clarify the generated change.\n");
-    assert!(review.wait().success());
+    assert!(review.wait().success(), "{}", text(&review.output));
     assert_change_state(&fixture, &id, "change revision_requested");
+    (fixture, id)
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_can_stop_an_outstanding_change_revision_request() {
+    let (fixture, id) = requested_change();
+    let db = fixture.enterprise_db();
+    // Use a distinct request time even if both decisions take place in one second.
+    db.execute(
+        "UPDATE change_reviews SET decided_at='2025-01-02 03:04:05'",
+        [],
+    )
+    .unwrap();
+    let receipt = || -> (String, String, String, String, String) {
+        db.query_row(
+            "SELECT p.decided_at, r.review, r.review_sha256, r.decided_at,
+                    COALESCE(r.feedback, r.stopped_feedback)
+             FROM change_reviews r JOIN plans p USING (run_id, revision) WHERE run_id=?",
+            [&id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let before = receipt();
+    let mut request = Terminal::open(&fixture, "review-change", &id);
+    let mut stale = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&request.output);
+    assert!(prompt.contains("Please clarify the generated change."));
+    assert!(prompt.contains("Revision requested at 2025-01-02 03:04:05 UTC."));
+    assert!(prompt.contains("keep the request open or type stop"));
+    assert!(!prompt.contains("Type approve"));
+    request.send(b"stop\n");
+    assert!(request.wait().success(), "{}", text(&request.output));
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
+    assert!(text(&stale.output).contains("stale"));
+    assert_eq!(receipt(), before);
+    let stopped: String = db
+        .query_row(
+            "SELECT stopped_at FROM change_reviews WHERE state='stopped' AND feedback IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_change_state(
+        &fixture,
+        &id,
+        "approved  workflow  simulated change stopped",
+    );
+
+    let plan = fixture.home.join("replacement-plan.md");
+    fixture.write_private(&plan, "replacement plan contents");
+    let replacement = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(plan)
+        .output()
+        .unwrap();
+    assert!(!replacement.status.success());
+    assert!(text(&replacement.stderr).contains("requires a revision request"));
+    let mut closed = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(closed.wait().success());
+    let output = text(&closed.output);
+    assert!(output.contains("Simulated change stopped"), "{output}");
+    assert!(output.contains("Please clarify the generated change."));
+    assert!(output.contains("Revision requested at 2025-01-02 03:04:05 UTC."));
+    assert!(output.contains(&format!("Run stopped at {stopped} UTC.")));
+    assert!(!output.contains("Use revise"));
+    for command in ["status", "resume", "simulate"] {
+        let replay = fixture.cli([command, &id]);
+        assert!(replay.status.success(), "{}", text(&replay.stderr));
+        assert!(text(&replay.stdout).contains("change stopped"));
+        assert_no_saved_review_content(&fixture, &text(&replay.stdout));
+        assert_no_saved_review_content(&fixture, &text(&replay.stderr));
+    }
+    assert_eq!(receipt(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_change_request_upgrades_only_on_a_committed_stop() {
+    let (fixture, id) = requested_change();
+    let db = fixture.enterprise_db();
+    db.execute_batch(
+        "ALTER TABLE change_reviews DROP COLUMN stopped_feedback;
+         ALTER TABLE change_reviews DROP COLUMN stopped_at;",
+    )
+    .unwrap();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    assert!(fixture.cli(["resume", &id]).status.success());
+    drop(Terminal::open(&fixture, "review-change", &id));
+    for input in ["\n", "approve\n", "revise\n", "stop later\n"] {
+        let mut review = Terminal::open(&fixture, "review-change", &id);
+        review.send(input.as_bytes());
+        assert_eq!(review.wait().success(), input == "\n");
+    }
+    assert_eq!(version(), before);
+    db.execute_batch(
+        "CREATE TRIGGER interrupt_stop BEFORE UPDATE ON change_reviews
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    let mut failed = Terminal::open(&fixture, "review-change", &id);
+    failed.send(b"stop\n");
+    assert!(!failed.wait().success());
+    let added: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_info('change_reviews')
+             WHERE name IN ('stopped_at', 'stopped_feedback')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(added, 0);
+    assert_change_state(&fixture, &id, "change revision_requested");
+    db.execute_batch("DROP TRIGGER interrupt_stop").unwrap();
+    let mut retry = Terminal::open(&fixture, "review-change", &id);
+    retry.send(b"stop\n");
+    assert!(retry.wait().success(), "{}", text(&retry.output));
+    assert_change_state(&fixture, &id, "change stopped");
+    let mut closed = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(closed.wait().success());
+    assert!(text(&closed.output).contains("Please clarify the generated change."));
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_prompts_cannot_cancel_a_different_change_request() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    assert!(simulate(&fixture, &id).status.success());
+    let mut pending = Terminal::open(&fixture, "review-change", &id);
+    let mut current = Terminal::open(&fixture, "review-change", &id);
+    current.send(b"revise\nAdd tests\n");
+    assert!(current.wait().success());
+    pending.send(b"stop\n");
+    assert!(!pending.wait().success());
+    let db = fixture.enterprise_db();
+    for update in [
+        "UPDATE change_reviews SET feedback='Different feedback'",
+        "UPDATE change_reviews SET decided_at='2025-01-02 03:04:05'",
+    ] {
+        let mut stale = Terminal::open(&fixture, "review-change", &id);
+        db.execute(update, []).unwrap();
+        stale.send(b"stop\n");
+        assert!(!stale.wait().success());
+        assert!(text(&stale.output).contains("stale"));
+        assert_change_state(&fixture, &id, "change revision_requested");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn revision_request_requires_a_new_plan_approval_and_resimulation() {
+    let (fixture, id) = requested_change();
     let request_resume = fixture.cli(["resume", &id]);
     assert!(
         request_resume.status.success(),
@@ -155,6 +320,7 @@ fn revision_request_requires_a_new_plan_approval_and_resimulation() {
 
     let plan = fixture.home.join("replacement-plan.md");
     fixture.write_private(&plan, "replacement plan contents");
+    let mut stale = Terminal::open(&fixture, "review-change", &id);
     let revised = fixture
         .command()
         .current_dir(&fixture.home)
@@ -163,6 +329,8 @@ fn revision_request_requires_a_new_plan_approval_and_resimulation() {
         .output()
         .unwrap();
     assert!(revised.status.success(), "{}", text(&revised.stderr));
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
     let pending = fixture.status(Some(&id));
     assert!(pending.status.success());
     assert!(text(&pending.stdout).contains("revision 2  pending  workflow"));

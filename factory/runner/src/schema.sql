@@ -89,6 +89,10 @@ CREATE TABLE IF NOT EXISTS change_reviews (
         ('pending', 'paused', 'approved', 'revision_requested', 'stopped')),
     feedback TEXT,
     decided_at TEXT,
+    -- Only open requests can use feedback. Move it on cancellation so older
+    -- runners also see a terminal state and keep decided_at as the request time.
+    stopped_at TEXT CHECK (stopped_at IS NULL OR state='stopped'),
+    stopped_feedback TEXT CHECK ((stopped_feedback IS NULL) = (stopped_at IS NULL)),
     PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES simulations(run_id, revision),
     CHECK ((state IN ('pending', 'paused')) = (decided_at IS NULL)),

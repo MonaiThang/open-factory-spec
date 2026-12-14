@@ -46,7 +46,7 @@ enum Command {
     Status { run_id: Option<Uuid> },
     /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
-    /// Review a simulated patch or stop a paused implementation in a private terminal.
+    /// Review a simulated patch, stop a paused implementation or close a change revision request.
     ReviewChange {
         run_id: Uuid,
         /// Rehearse reviewer outcomes in eligible route order.
