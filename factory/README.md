@@ -22,8 +22,13 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
 Write one proposed change and its acceptance checks in a private UTF-8
-file outside all Git checkouts. Keep it at or below 64 KiB and omit
-credentials. Keep work plans separate from personal experiments.
+file outside all Git checkouts. Omit credentials and keep work plans
+separate from personal experiments.
+
+The runner accepts one optional leading UTF-8 byte order mark (BOM).
+It hides the BOM and normalises Windows line endings for display. The
+64 KiB limit and SHA-256 digest cover the original file, including the
+BOM and line endings.
 
 Both `start` and `revise` require a regular file without symbolic links,
 junctions or extra hard links. On Unix, only the owner may have access

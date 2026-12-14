@@ -768,6 +768,28 @@ fn init_rejects_unknown_profile_duplicate_keys_and_cross_profile_reuse() {
 }
 
 #[test]
+fn start_preserves_the_utf8_bom_and_windows_line_endings_in_storage_and_digest() {
+    use sha2::{Digest, Sha256};
+
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let original = "\u{feff}Review café\r\nCheck results\r\n";
+    let id = fixture.start(&repo, original);
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    let (plan, digest): (Vec<u8>, String) = db
+        .query_row(
+            "SELECT plan, digest FROM plans WHERE run_id=? AND revision=1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(plan, original.as_bytes());
+    assert_eq!(digest, format!("{:x}", Sha256::digest(original.as_bytes())));
+}
+
+#[test]
 fn invalid_plans_and_uninitialised_status_do_not_create_runs() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");
@@ -946,7 +968,7 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
     fixture.init();
     let id = fixture.start(&repo, "First proposal");
     let plan = fixture.home.join("plan.md");
-    fixture.write_private(&plan, "Updated proposal");
+    fixture.write_private(&plan, "\u{feff}Updated proposal\r\n");
     let mut old = Terminal::review(&fixture, &id);
     assert!(text(&old.output).contains("First proposal"));
     assert!(!text(&old.output).contains("Updated proposal"));
@@ -984,6 +1006,7 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
 
     let mut approved = Terminal::review(&fixture, &id);
     assert!(text(&approved.output).contains("Updated proposal"));
+    assert!(!text(&approved.output).contains('\u{feff}'));
     approved.send(b"approve\n");
     assert!(approved.wait().success());
     fixture.init();

@@ -34,15 +34,17 @@ fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-// Preserve the original bytes in SQLite. Normalise Windows line endings for display only.
+// Keep the BOM and line endings in the saved bytes and their digest.
 fn display_text(bytes: &[u8]) -> Result<String> {
     use GeneralCategory::*;
     ensure!(
         bytes.len() <= MAX_BYTES as usize,
         "Plans must be at most 64 KiB."
     );
-    let text = std::str::from_utf8(bytes)
-        .context("Plans must be UTF-8.")?
+    let text = std::str::from_utf8(bytes).context("Plans must be UTF-8.")?;
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
         .replace("\r\n", "\n");
     ensure!(!text.trim().is_empty(), "Provide a non-empty plan.");
     ensure!(
@@ -222,6 +224,29 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_accepts_a_single_leading_utf8_bom() {
+        assert_eq!(
+            display_text("\u{feff}Review café\r\n\tdone".as_bytes()).unwrap(),
+            "Review café\n\tdone"
+        );
+        for invalid in [
+            "\u{feff}",
+            "\u{feff} \r\n",
+            "\u{feff}\u{feff}plan",
+            "plan\u{feff}text",
+            "plan\n\u{feff}text",
+        ] {
+            assert!(display_text(invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+
+        let mut bytes = "\u{feff}".as_bytes().to_vec();
+        bytes.resize(MAX_BYTES as usize, b'a');
+        assert!(display_text(&bytes).is_ok());
+        bytes.push(b'a');
+        assert!(display_text(&bytes).is_err());
+    }
 
     #[test]
     fn validation_preserves_utf8_and_limits_untrusted_terminal_text() {
