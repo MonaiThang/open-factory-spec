@@ -444,9 +444,11 @@ experiments.
 ## 6. Verify the setup
 
 From the factory checkout, check `cargo --version` and `rustc --version`.
-Use [stable Rust](https://rustup.rs/) with 2024 edition support. Cargo
-uses the committed lockfile and compiles the bundled SQLite library.
-Confirm the owner's approval before installing tools or fetching dependencies.
+The [runner](runner/Cargo.toml) requires [stable Rust](https://rustup.rs/)
+1.89 or later. If the compiler is older, update the toolchain with the
+owner's approval and recheck both versions. Cargo uses the committed
+lockfile and compiles the bundled SQLite library. Confirm the owner's
+approval before installing tools or fetching dependencies.
 
 | System | Build prerequisites |
 | --- | --- |

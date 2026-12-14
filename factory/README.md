@@ -12,9 +12,9 @@ From the factory repository root, initialise the selected profile. Repeat
 roots, origins and base commits without contacting a remote. Existing runs
 are preserved.
 
-Use the latest stable Rust toolchain and a C compiler to build the bundled
-SQLite library. Run Cargo with `--quiet` to keep private command arguments
-out of its build messages.
+Use stable Rust 1.89 or later and a C compiler to build the bundled SQLite
+library. Run Cargo with `--quiet` to keep private command arguments out of
+its build messages.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- init
