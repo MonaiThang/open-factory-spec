@@ -26,6 +26,51 @@ fn prepare_requires_current_approval_before_creating_any_directories() {
 }
 
 #[test]
+fn a_checkout_named_like_the_prepare_lock_gets_a_separate_worktree() {
+    for name in [".prepare.lock", ".PrEpArE.LoCk"] {
+        let fixture = Fixture::new();
+        let repo = fixture.repo(name, "demo");
+        fixture.set_repositories(&[repo.config()], &[]);
+        fixture.init();
+        let id = fixture.approved_workflow(&repo);
+        let result = fixture.cli(["prepare", &id]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let db = fixture.enterprise_db();
+        let tree = reserved_path(&db, &id);
+        let original = fixture.worktree(&repo, &id);
+        let lock = original.with_file_name(".prepare.lock");
+        assert!(lock.is_file());
+        assert_eq!(tree.parent(), lock.parent());
+        let summary = text(&result.stdout);
+        assert!(!summary.contains(name));
+        assert!(!summary.contains(fixture.home.to_str().unwrap()));
+        // The mixed-case spelling only collides on case-insensitive filesystems.
+        if original.is_file() {
+            let generated = tree.file_name().unwrap().to_str().unwrap();
+            assert!(generated.starts_with("retry-"));
+            assert!(summary.contains(generated));
+            assert!(!summary.contains("interrupted"));
+        } else {
+            assert_eq!(tree, original);
+        }
+        assert!(tree.join(".git").is_file());
+        assert_eq!(
+            fixture.git_output(&tree, &["rev-parse", "--symbolic-full-name", "HEAD"]),
+            "HEAD"
+        );
+        let marker = fs::read(tree.join(".git")).unwrap();
+        for command in ["resume", "prepare", "simulate"] {
+            let replay = fixture.cli([command, &id]);
+            assert!(replay.status.success(), "{}", text(&replay.stderr));
+            assert!(!text(&replay.stdout).contains(name));
+            assert!(!text(&replay.stdout).contains(fixture.home.to_str().unwrap()));
+        }
+        assert_eq!(reserved_path(&db, &id), tree);
+        assert_eq!(fs::read(tree.join(".git")).unwrap(), marker);
+    }
+}
+
+#[test]
 fn prepare_preserves_an_occupied_destination_and_existing_worktree_edits() {
     let (fixture, repo) = registered_checkout();
     let occupied = fixture.approved_workflow(&repo);
@@ -350,6 +395,78 @@ fn reserved_path(db: &rusqlite::Connection, id: &str) -> PathBuf {
         })
         .unwrap();
     PathBuf::from(path)
+}
+
+#[test]
+fn a_stranded_lock_reservation_recovers_only_under_the_original_lock() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo(".prepare.lock", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.approved_workflow(&repo);
+    let db = fixture.enterprise_db();
+    let lock = fixture.worktree(&repo, &id);
+    let parent = lock.parent().unwrap();
+    reserve_worktree(&db, &id, &lock);
+    create_private_dirs(parent);
+    fixture.write_private(&lock, "preserve this file");
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock)
+        .unwrap();
+    held.lock().unwrap();
+    let blocked = fixture.cli(["prepare", &id]);
+    assert!(!blocked.status.success());
+    assert!(text(&blocked.stderr).contains("locked"));
+    assert_eq!(reserved_path(&db, &id), lock);
+    drop(held);
+
+    // Reading the old checkpoint or failing to save the new path must leave it retryable.
+    assert!(text(&fixture.cli(["resume", &id]).stdout).contains("incomplete"));
+    db.execute_batch(
+        "CREATE TRIGGER interrupt_retry BEFORE UPDATE OF path ON worktrees
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    assert!(!fixture.cli(["prepare", &id]).status.success());
+    assert_eq!(reserved_path(&db, &id), lock);
+    assert_eq!(parent.read_dir().unwrap().count(), 1);
+    db.execute_batch("DROP TRIGGER interrupt_retry").unwrap();
+    let recovered = fixture.cli(["prepare", &id]);
+    assert!(recovered.status.success(), "{}", text(&recovered.stderr));
+    let tree = reserved_path(&db, &id);
+    assert_eq!(tree.parent(), Some(parent));
+    assert!(tree.join(".git").is_file());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "preserve this file");
+    assert_eq!(fixture.cli(["prepare", &id]).stdout, recovered.stdout);
+    assert_eq!(parent.read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn preparation_does_not_redirect_an_unrelated_file_or_a_link_to_the_lock() {
+    let (fixture, repo) = registered_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    let parent = tree.parent().unwrap();
+    let db = fixture.enterprise_db();
+    reserve_worktree(&db, &id, &tree);
+    create_private_dirs(parent);
+    fixture.write_private(&tree, "owner file");
+    let blocked = || {
+        assert!(!fixture.cli(["prepare", &id]).status.success());
+        assert_eq!(reserved_path(&db, &id), tree);
+        assert_eq!(parent.read_dir().unwrap().count(), 2);
+    };
+    blocked();
+    assert_eq!(fs::read_to_string(&tree).unwrap(), "owner file");
+    #[cfg(unix)]
+    {
+        fs::rename(&tree, fixture.home.join("preserved")).unwrap();
+        std::os::unix::fs::symlink(parent.join(".prepare.lock"), &tree).unwrap();
+        blocked();
+        assert!(tree.is_symlink());
+    }
 }
 
 // Reproduce the on-disk state of a killed `git worktree add` without relying

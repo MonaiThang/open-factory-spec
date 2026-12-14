@@ -120,7 +120,12 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare 
 ```
 
 Git creates a linked worktree with a detached HEAD at the saved base commit.
-Its initial path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
+Its usual path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
+If the directory name resolves to the run's `.prepare.lock` file, the runner
+keeps the lock and uses a `retry-<uuid>` directory beside it. The confirmation
+shows the generated name. If an older runner stalled on this collision,
+run `prepare` again with the same run ID.
+
 The worktree shares Git metadata with the registered checkout and has its
 own files and index. Staged, unstaged and untracked changes in the original
 checkout stay there. The runner disables Git hooks and overrides configured

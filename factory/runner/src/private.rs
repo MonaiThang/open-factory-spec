@@ -25,20 +25,28 @@ pub fn roots() -> Result<(PathBuf, PathBuf)> {
     }
 }
 
-// Windows MetadataExt::number_of_links is not available on stable Rust.
+// Stable Rust does not expose the Windows link count or file index.
 #[cfg(windows)]
-fn windows_link_count(path: &Path) -> Result<u32> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+fn open_windows_attributes(path: &Path) -> Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-        GetFileInformationByHandle,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
 
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .context("Cannot inspect private file links.")?;
+        .context("Cannot inspect private file links.")
+}
+
+#[cfg(windows)]
+fn windows_link_count(file: &fs::File) -> Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: file owns the handle throughout the call and info is writable.
     let success = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
@@ -48,6 +56,28 @@ fn windows_link_count(path: &Path) -> Result<u32> {
         "Private files cannot be reparse points."
     );
     Ok(info.nNumberOfLinks)
+}
+
+// ReFS needs all 128 bits to distinguish files on the same volume.
+#[cfg(windows)]
+fn windows_file_id(file: &fs::File) -> Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: file keeps the handle open and the buffer matches the FileIdInfo class and size.
+    let success = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            std::ptr::from_mut(&mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    ensure!(success != 0, "Cannot identify the worktree lock.");
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
 fn check_location(path: &Path) -> Result<()> {
@@ -78,7 +108,7 @@ fn check_location(path: &Path) -> Result<()> {
             #[cfg(unix)]
             let links = std::os::unix::fs::MetadataExt::nlink(&info);
             #[cfg(windows)]
-            let links = windows_link_count(path)?;
+            let links = windows_link_count(&open_windows_attributes(path)?)?;
             ensure!(links == 1, "Private files cannot have other links.");
         }
         if info.is_dir() {
@@ -174,6 +204,25 @@ pub fn lock_worktree_parent(path: &Path) -> Result<fs::File> {
     file.try_lock()
         .context("Worktree preparation is locked. Check resume before retrying.")?;
     Ok(file)
+}
+
+// Compare the direct entry with the held lock. Filesystems differ in which
+// spellings of a checkout name refer to the same file.
+pub fn is_worktree_lock(path: &Path, lock: &fs::File) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let entry = path
+            .symlink_metadata()
+            .context("Cannot inspect worktree destination.")?;
+        let held = lock.metadata().context("Cannot inspect worktree lock.")?;
+        Ok(entry.nlink() == 1 && entry.dev() == held.dev() && entry.ino() == held.ino())
+    }
+    #[cfg(windows)]
+    {
+        let entry = open_windows_attributes(path)?;
+        Ok(windows_link_count(&entry)? == 1 && windows_file_id(&entry)? == windows_file_id(lock)?)
+    }
 }
 
 pub fn read_config(root: &Path, file: &str) -> Result<String> {

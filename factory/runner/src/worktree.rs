@@ -191,7 +191,12 @@ pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Pr
     let needs_checkout = match path.symlink_metadata() {
         Err(err) if err.kind() == ErrorKind::NotFound => true,
         Err(_) => anyhow::bail!("Cannot inspect the worktree destination."),
-        Ok(_) if interrupted_checkout(plan, &path)? => {
+        // Older runs may already have reserved the path occupied by our lock.
+        // Keep holding that lock while moving just the unfinished reservation.
+        Ok(info)
+            if (info.is_file() && private::is_worktree_lock(&path, &lock)?)
+                || interrupted_checkout(plan, &path)? =>
+        {
             let next = retry_destination(&initial, Uuid::new_v4());
             private::check_worktree_slot(&next)?;
             store.retry_worktree(plan, &path, &next)?;
@@ -222,9 +227,7 @@ impl Prepared {
         if self.path.file_name() != Path::new(&plan.target.path).file_name()
             && let Some(id) = retry_id(&self.path)
         {
-            return format!(
-                "isolated worktree ready in retry-{id}. The interrupted checkout was preserved."
-            );
+            return format!("isolated worktree ready in retry-{id}.");
         }
         "isolated worktree ready".to_owned()
     }
