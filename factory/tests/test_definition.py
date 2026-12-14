@@ -27,7 +27,7 @@ def schema(name):
 def edges(stage):
     targets = stage["to"]
     if isinstance(targets, str):
-        return [(targets, "")]
+        return targets
     return [(edge["stage"], edge["when"]) for edge in targets]
 
 
@@ -74,37 +74,17 @@ class DefinitionTest(unittest.TestCase):
             {"type": "local-cli", "model": ""},
         )
 
-    def test_blueprint_paths(self):
-        self.assertEqual(self.blueprint["start"]["to"], "intake")
+    def test_stage_workers_and_prompts(self):
         for stage in ("intake", "verify", "handoff"):
             self.assertEqual(self.stages[stage]["worker"], self.blueprint["worker"])
         self.assertEqual(self.stages["research"]["worker"], "researcher")
         self.assertEqual(self.stages["review"]["worker"], "reviewer")
         self.assertEqual(self.stages["plan"]["worker"], "planner")
-        routes = {"implement": "standard", "automation": "specialist"}
         self.assertEqual(self.stages["implement"]["worker"], "implementer")
         self.assertEqual(self.stages["automation"]["worker"], "automation")
-        pending = ["intake"]
-        visited = set()
-        while pending:
-            name = pending.pop()
-            if name in visited:
-                continue
-            visited.add(name)
-            if name == "end":
-                continue
-            stage = self.stages[name]
+        for stage in self.stages.values():
             if isinstance(stage["prompt"], dict):
                 self.assertTrue(self.read_file(stage["prompt"]["file"]).strip())
-            for target, condition in edges(stage):
-                if target in routes:
-                    self.assertEqual(name, "plan")
-                    self.assertEqual(
-                        condition,
-                        f"plan_decision is approve and the work route is {routes[target]}.",
-                    )
-                pending.append(target)
-        self.assertEqual(visited, set(self.stages) | {"end"})
 
     def test_planner_receives_the_checkout_and_base_from_intake(self):
         intake = self.stages["intake"]
@@ -114,33 +94,60 @@ class DefinitionTest(unittest.TestCase):
             self.assertIn(item, intake["outputs"].lower())
             self.assertIn(item, plan["inputs"].lower())
         self.assertIn("read-only", plan["inputs"].lower())
-        self.assertIn(("plan", "Research is skipped."), edges(intake))
         self.assertEqual(research["inputs"], "Approved internal search question.")
-        self.assertIn(("plan", "The request includes a change."), edges(research))
-        self.assertIn(("handoff", "The request is for research only."), edges(research))
 
     def test_each_change_requires_two_human_decisions(self):
-        for name, gate in (("plan", "plan_decision"), ("review", "change_decision")):
-            stage = self.stages[name]
-            self.assertNotIn("when", stage["gates"][gate])
-            self.assertIn(("plan", f"{gate} is revise."), edges(stage))
-            self.assertIn(("handoff", f"{gate} is stop."), edges(stage))
-        self.assertEqual(self.stages["handoff"]["to"], "end")
-        self.assertEqual(len(edges(self.stages["review"])), 3)
-        self.assertIn(
-            (
-                "handoff",
-                "change_decision is approve and all required checks passed for this exact result.",
-            ),
-            edges(self.stages["review"]),
-        )
+        self.assertEqual(self.blueprint["start"]["to"], "intake")
+        # Warp evaluates conditions in order. An earlier match can skip a gate
+        # even when every expected transition is still present.
+        routes = {
+            "intake": [
+                ("research", "Research is requested."),
+                ("plan", "Research is skipped."),
+            ],
+            "research": [
+                ("handoff", "The request is for research only."),
+                ("plan", "The request includes a change."),
+            ],
+            "plan": [
+                ("handoff", "plan_decision is stop."),
+                ("plan", "plan_decision is revise."),
+                (
+                    "automation",
+                    "plan_decision is approve and the work route is specialist.",
+                ),
+                (
+                    "implement",
+                    "plan_decision is approve and the work route is standard.",
+                ),
+            ],
+            "implement": "verify",
+            "automation": "verify",
+            "verify": "review",
+            "review": [
+                ("plan", "change_decision is revise."),
+                ("handoff", "change_decision is stop."),
+                (
+                    "handoff",
+                    "change_decision is approve and all required checks passed for this exact result.",
+                ),
+            ],
+            "handoff": "end",
+        }
+        required_gates = {"plan": ["plan_decision"], "review": ["change_decision"]}
+        self.assertEqual(set(self.stages), set(routes))
+        for name, expected in routes.items():
+            with self.subTest(stage=name):
+                stage = self.stages[name]
+                self.assertEqual(edges(stage), expected)
+                gates = stage.get("gates", {})
+                self.assertEqual(list(gates), required_gates.get(name, []))
+                for gate in gates.values():
+                    self.assertNotIn("when", gate)
 
     def test_review_receives_all_contributors_across_revisions(self):
         verify = self.stages["verify"]
         review = self.stages["review"]
-        for stage in ("implement", "automation"):
-            self.assertEqual(self.stages[stage]["to"], "verify")
-        self.assertEqual(verify["to"], "review")
         for context in (verify["inputs"], verify["outputs"], review["inputs"]):
             self.assertIn("all contributing tools", context.lower())
         self.assertIn("across revisions", verify["inputs"].lower())
