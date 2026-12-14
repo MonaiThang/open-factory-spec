@@ -66,3 +66,20 @@ CREATE TABLE IF NOT EXISTS simulation_dispatches (
     PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
+
+-- Only a decision about a synthetic patch belongs here. The plan approval
+-- remains immutable, including when the owner asks for a replacement.
+CREATE TABLE IF NOT EXISTS change_reviews (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    review TEXT NOT NULL,
+    review_sha256 TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN
+        ('pending', 'paused', 'approved', 'revision_requested', 'stopped')),
+    feedback TEXT,
+    decided_at TEXT,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES simulations(run_id, revision),
+    CHECK ((state IN ('pending', 'paused')) = (decided_at IS NULL)),
+    CHECK ((state='revision_requested') = (feedback IS NOT NULL))
+);

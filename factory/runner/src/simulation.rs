@@ -3,6 +3,7 @@
 use anyhow::{Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
+use crate::change_review::SavedReview;
 use crate::checkout;
 use crate::failover::{Contributors, Dispatch, Outcome};
 use crate::settings::Settings;
@@ -77,7 +78,7 @@ impl Simulation {
         };
         format!(
             "{CHECK} {outcome} (exit {}).\n\
-             No patch was applied. Project checks and change approval are pending.",
+             No patch was applied. Project checks have not run.",
             self.exit_code
         )
     }
@@ -86,6 +87,8 @@ impl Simulation {
 pub struct Report {
     pub dispatch: Option<Dispatch>,
     pub check: Option<Simulation>,
+    pub evidence: Option<String>,
+    pub change: Option<SavedReview>,
     pub contributors: Contributors,
 }
 
@@ -108,12 +111,17 @@ impl Report {
         if let Some(check) = &self.check {
             summary.push('\n');
             summary.push_str(&check.summary());
+            if let Some(change) = &self.change {
+                summary.push_str(&format!("\nSimulated change {}", change.state));
+            } else {
+                summary.push_str("\nRun review-change with this run ID for simulated review.");
+            }
         }
         summary
     }
 }
 
-fn prepared(settings: &Settings, store: &Store, plan: &Plan) -> Result<Prepared> {
+pub fn prepared(settings: &Settings, store: &Store, plan: &Plan) -> Result<Prepared> {
     match worktree::checkpoint(settings, store, plan)? {
         Checkpoint::Ready(tree) => Ok(tree),
         Checkpoint::Paused(reason) => bail!("{reason}"),

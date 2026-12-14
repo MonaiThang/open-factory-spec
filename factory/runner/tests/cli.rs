@@ -1,3 +1,5 @@
+#[path = "cli/change_review.rs"]
+mod change_review;
 #[path = "cli/failover.rs"]
 mod failover;
 #[path = "cli/simulation.rs"]
@@ -1140,6 +1142,16 @@ impl Terminal {
     }
 
     fn open(fixture: &Fixture, command_name: &str, id: &str) -> Self {
+        Self::open_args(fixture, &[command_name, id])
+    }
+
+    fn open_args(fixture: &Fixture, args: &[&str]) -> Self {
+        let mut terminal = Self::spawn(fixture, args);
+        terminal.read_until(true);
+        terminal
+    }
+
+    fn spawn(fixture: &Fixture, args: &[&str]) -> Self {
         use nix::pty::openpty;
         use std::fs::File;
 
@@ -1148,36 +1160,49 @@ impl Terminal {
         let slave = File::from(pty.slave);
         let mut command = fixture.command();
         command
-            .args([command_name, id])
+            .args(args)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
         let child = command.spawn().expect("spawn interactive review");
-        let mut terminal = Self {
+        Self {
             child,
             master,
             output: Vec::new(),
-        };
-        terminal.read_prompt();
-        terminal
+        }
     }
 
-    fn read_prompt(&mut self) {
+    // Drain terminal output even when a completed review exits without a
+    // prompt. A full pseudo-terminal buffer would block the writer.
+    fn read_until(&mut self, prompt: bool) {
         use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
         use std::io::Read;
         use std::os::fd::AsFd;
-        use std::time::Duration;
+        use std::time::{Duration, Instant};
 
-        while !self.output.ends_with(b"stop > ") {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !prompt || !self.output.ends_with(b"stop > ") {
             let mut descriptors = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
-            let timeout = PollTimeout::try_from(Duration::from_secs(5)).unwrap();
+            let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
-                poll(&mut descriptors, timeout).expect("poll terminal") > 0,
-                "{}",
+                !remaining.is_zero(),
+                "terminal timed out: {}",
                 text(&self.output)
             );
+            let timeout = PollTimeout::try_from(remaining).unwrap();
+            match poll(&mut descriptors, timeout) {
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => panic!("poll terminal: {error}"),
+                Ok(0) => panic!("terminal timed out: {}", text(&self.output)),
+                Ok(_) => {}
+            }
             let mut buffer = [0; 8192];
-            let count = self.master.read(&mut buffer).expect("read terminal");
+            let count = match self.master.read(&mut buffer) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(0) if !prompt => break,
+                Err(e) if !prompt && e.raw_os_error() == Some(nix::libc::EIO) => break,
+                result => result.expect("read terminal"),
+            };
             assert!(
                 count > 0,
                 "terminal closed before prompt: {}",
@@ -1194,6 +1219,7 @@ impl Terminal {
 
     fn wait(&mut self) -> ExitStatus {
         use wait_timeout::ChildExt;
+        self.read_until(false);
         self.child
             .wait_timeout(std::time::Duration::from_secs(5))
             .unwrap()

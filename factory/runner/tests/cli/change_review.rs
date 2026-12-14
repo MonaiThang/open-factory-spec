@@ -1,0 +1,402 @@
+use super::*;
+
+fn simulate(fixture: &Fixture, id: &str) -> Output {
+    fixture.cli(["simulate", id, "--outcomes", "unavailable,success"])
+}
+
+#[cfg(unix)]
+fn assert_change_state(fixture: &Fixture, id: &str, state: &str) {
+    let status = fixture.status(Some(id));
+    assert!(status.status.success(), "{}", text(&status.stderr));
+    assert!(
+        text(&status.stdout).contains(state),
+        "{}",
+        text(&status.stdout)
+    );
+}
+
+#[cfg(unix)]
+fn assert_reviewer(prompt: &str, reviewer: &str) {
+    let line = prompt
+        .lines()
+        .find(|line| line.to_ascii_lowercase().contains("reviewer"))
+        .unwrap_or_else(|| panic!("missing reviewer in prompt:\n{prompt}"));
+    assert!(line.ends_with(reviewer), "{line}");
+}
+
+fn assert_no_saved_review_content(fixture: &Fixture, output: &str) {
+    for private in [
+        fixture.home.to_str().unwrap(),
+        "private workflow proposal",
+        "replacement plan contents",
+        "Please clarify the generated change.",
+        "demo",
+        "factory-simulation.txt",
+        "diff --git",
+    ] {
+        assert!(
+            !output.contains(private),
+            "unexpected {private:?} in {output}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn successful_change_review_shows_evidence_and_records_approval() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    let simulated = fixture.cli(["simulate", &id]);
+    assert!(simulated.status.success(), "{}", text(&simulated.stderr));
+
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&review.output);
+    assert!(prompt.contains("factory-simulation.txt"), "{prompt}");
+    assert!(prompt.contains("private workflow proposal"), "{prompt}");
+    assert!(prompt.contains("Simulated contributors  codex"), "{prompt}");
+    assert!(prompt.contains("git apply --check --index"), "{prompt}");
+    assert_reviewer(&prompt, "claude-code");
+    assert!(prompt.to_ascii_lowercase().contains("finding"), "{prompt}");
+    assert!(
+        prompt.ends_with("Type approve, revise or stop > "),
+        "{prompt}"
+    );
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+
+    assert_change_state(&fixture, &id, "change approved");
+    let status = fixture.status(Some(&id));
+    assert!(status.status.success());
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    assert!(text(&resumed.stdout).contains("change approved"));
+    assert_no_saved_review_content(&fixture, &text(&status.stdout));
+    assert_no_saved_review_content(&fixture, &text(&resumed.stdout));
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_check_cannot_be_approved_and_can_be_stopped() {
+    let (fixture, repo) = registered_checkout();
+    let target = repo.path.join("factory-simulation.txt");
+    fs::write(&target, "original contents").unwrap();
+    fixture.git(&repo.path, &["add", "factory-simulation.txt"]);
+    fixture.commit(&repo.path, "tracked simulation target");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.approved_workflow(&repo);
+    assert!(fixture.cli(["prepare", &id]).status.success());
+    let simulated = fixture.cli(["simulate", &id]);
+    assert!(!simulated.status.success());
+    assert!(text(&simulated.stderr).contains("failed"));
+
+    let mut approve = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&approve.output);
+    assert!(prompt.contains("Type revise or stop > "), "{prompt}");
+    approve.send(b"approve\n");
+    assert!(!approve.wait().success());
+    assert_change_state(&fixture, &id, "change pending");
+
+    let mut stop = Terminal::open(&fixture, "review-change", &id);
+    assert!(text(&stop.output).contains("Type revise or stop > "));
+    stop.send(b"stop\n");
+    assert!(stop.wait().success());
+    assert_change_state(&fixture, &id, "change stopped");
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    assert!(text(&resumed.stdout).contains("change stopped"));
+}
+
+#[cfg(unix)]
+#[test]
+fn killed_prompt_leaves_review_pending_and_stale_terminal_cannot_overwrite_approval() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    assert!(simulate(&fixture, &id).status.success());
+
+    let mut abandoned = Terminal::open(&fixture, "review-change", &id);
+    abandoned.child.kill().unwrap();
+    let _ = abandoned.child.wait().unwrap();
+    assert_change_state(&fixture, &id, "change pending");
+
+    let mut current = Terminal::open(&fixture, "review-change", &id);
+    let mut stale = Terminal::open(&fixture, "review-change", &id);
+    current.send(b"approve\n");
+    assert!(current.wait().success());
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
+    assert_change_state(&fixture, &id, "change approved");
+}
+
+#[cfg(unix)]
+#[test]
+fn revision_request_requires_a_new_plan_approval_and_resimulation() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    let simulated = simulate(&fixture, &id);
+    assert!(simulated.status.success(), "{}", text(&simulated.stderr));
+
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&review.output);
+    assert!(
+        prompt.contains("Simulated contributors  claude-code"),
+        "{prompt}"
+    );
+    assert_reviewer(&prompt, "codex");
+    review.send(b"revise\nPlease clarify the generated change.\n");
+    assert!(review.wait().success());
+    assert_change_state(&fixture, &id, "change revision_requested");
+    let request_resume = fixture.cli(["resume", &id]);
+    assert!(
+        request_resume.status.success(),
+        "{}",
+        text(&request_resume.stderr)
+    );
+    let request_summary = text(&request_resume.stdout);
+    assert!(request_summary.contains("change revision_requested"));
+    assert_no_saved_review_content(&fixture, &request_summary);
+
+    let plan = fixture.home.join("replacement-plan.md");
+    fixture.write_private(&plan, "replacement plan contents");
+    let revised = fixture
+        .command()
+        .current_dir(&fixture.home)
+        .args(["revise", &id, "--plan"])
+        .arg(&plan)
+        .output()
+        .unwrap();
+    assert!(revised.status.success(), "{}", text(&revised.stderr));
+    let pending = fixture.status(Some(&id));
+    assert!(pending.status.success());
+    assert!(text(&pending.stdout).contains("revision 2  pending  workflow"));
+    assert!(!fixture.cli(["prepare", &id]).status.success());
+    assert!(!fixture.cli(["simulate", &id]).status.success());
+
+    let mut plan_review = Terminal::review(&fixture, &id);
+    plan_review.send(b"approve\n");
+    assert!(plan_review.wait().success());
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let simulated = simulate(&fixture, &id);
+    assert!(simulated.status.success(), "{}", text(&simulated.stderr));
+    assert!(text(&simulated.stdout).contains("Simulated contributors  claude-code"));
+
+    for output in [
+        text(&fixture.status(Some(&id)).stdout),
+        text(&fixture.cli(["resume", &id]).stdout),
+        text(&revised.stdout),
+        text(&revised.stderr),
+        request_summary,
+    ] {
+        assert_no_saved_review_content(&fixture, &output);
+    }
+}
+
+#[test]
+fn change_review_requires_a_terminal_and_does_not_disclose_saved_content() {
+    let (fixture, _repo, id) = super::simulation::prepared_workflow();
+    assert!(simulate(&fixture, &id).status.success());
+    let result = fixture.cli(["review-change", &id]);
+    assert!(!result.status.success());
+    let output = format!("{}{}", text(&result.stdout), text(&result.stderr));
+    assert_no_saved_review_content(&fixture, &output);
+    assert!(!output.contains("Simulated contributors"));
+    let reviews: i64 = fixture
+        .enterprise_db()
+        .query_row("SELECT count(*) FROM change_reviews", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(reviews, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn experiment_reviews_retry_in_distinct_sessions_and_resume_the_same_review() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[], &[repo.config()]);
+    fixture.set_profile("experiment");
+    fixture.init();
+    let id = fixture.approved_workflow_in(&repo, "experiment");
+    assert!(fixture.cli(["prepare", &id]).status.success());
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let args = ["review-change", &id, "--outcomes", "rate-limited"];
+    let first = Terminal::open_args(&fixture, &args);
+    let shown = text(&first.output);
+    assert!(shown.contains("opencode/simulated-a rate-limited"));
+    assert!(shown.contains("opencode/simulated-b success"));
+    assert_reviewer(&shown, "opencode");
+    let sessions = shown
+        .lines()
+        .find_map(|l| l.strip_prefix("Fresh simulated sessions  "))
+        .unwrap();
+    let (a, b) = sessions.split_once(", ").unwrap();
+    assert_ne!(
+        uuid::Uuid::parse_str(a).unwrap(),
+        uuid::Uuid::parse_str(b).unwrap()
+    );
+    drop(first);
+    let mut replay = Terminal::open(&fixture, "review-change", &id);
+    assert_eq!(text(&replay.output), shown);
+    replay.send(b"approve\n");
+    assert!(replay.wait().success());
+    assert_change_state(&fixture, &id, "change approved");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reviewer_failure_never_falls_back_to_the_implementer() {
+    let (fixture, _, id) = super::simulation::prepared_workflow();
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let mut failed = Terminal::open_args(
+        &fixture,
+        &["review-change", &id, "--outcomes", "unavailable"],
+    );
+    assert!(text(&failed.output).contains("leave the review paused"));
+    failed.send(b"approve\n");
+    assert!(!failed.wait().success());
+    assert_change_state(&fixture, &id, "change paused");
+    let mut conflicting =
+        Terminal::spawn(&fixture, &["review-change", &id, "--outcomes", "success"]);
+    assert!(!conflicting.wait().success());
+    let (attempts, decision): (String, Option<String>) = fixture
+        .enterprise_db()
+        .query_row("SELECT review, decided_at FROM change_reviews", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(attempts.contains("claude-code"));
+    assert!(!attempts.contains("codex"));
+    assert!(decision.is_none());
+    let mut close = Terminal::open(&fixture, "review-change", &id);
+    close.send(b"stop\n");
+    assert!(close.wait().success());
+    assert_change_state(&fixture, &id, "change stopped");
+}
+
+#[cfg(unix)]
+#[test]
+fn both_enterprise_contributors_are_excluded_after_a_real_revision_request() {
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let tree = fixture.worktree(&repo, &id);
+    let registration = fs::read(tree.join(".git")).unwrap();
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    review.send(b"revise\nClarify the acceptance checks\n");
+    assert!(review.wait().success());
+    let plan = fixture.home.join("plan.md");
+    fixture.write_private(&plan, "replacement proposal");
+    let revise = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(plan)
+        .output()
+        .unwrap();
+    assert!(revise.status.success(), "{}", text(&revise.stderr));
+    let mut approval = Terminal::review(&fixture, &id);
+    approval.send(b"approve\n");
+    assert!(approval.wait().success());
+    let second = simulate(&fixture, &id);
+    assert!(second.status.success(), "{}", text(&second.stderr));
+    assert_eq!(fs::read(tree.join(".git")).unwrap(), registration);
+    let mut blocked = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&blocked.output);
+    assert!(
+        prompt.contains("Simulated contributors  claude-code, codex"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("No eligible reviewer"));
+    assert!(!prompt.contains("Type approve"));
+    blocked.send(b"\n");
+    assert!(blocked.wait().success());
+    assert_change_state(&fixture, &id, "change paused");
+    let db = fixture.enterprise_db();
+    let original: (String, String, String) = db
+        .query_row(
+            "SELECT p.state, r.state, r.feedback FROM plans p JOIN change_reviews r
+         USING (run_id, revision) WHERE revision=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        original,
+        (
+            "approved".into(),
+            "revision_requested".into(),
+            "Clarify the acceptance checks".into()
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn approval_rechecks_profile_worktree_and_both_sets_of_evidence() {
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let db = fixture.enterprise_db();
+    let reject = |mut terminal: Terminal| {
+        terminal.send(b"approve\n");
+        assert!(!terminal.wait().success());
+        let pending: bool = db
+            .query_row(
+                "SELECT state='pending' AND decided_at IS NULL FROM change_reviews",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(pending);
+    };
+    let gate = Terminal::open(&fixture, "review-change", &id);
+    fixture.set_profile("experiment");
+    reject(gate);
+    fixture.set_profile("enterprise");
+    let gate = Terminal::open(&fixture, "review-change", &id);
+    let edit = fixture.worktree(&repo, &id).join("keep.txt");
+    fs::write(&edit, "preserve this edit").unwrap();
+    reject(gate);
+    assert_eq!(fs::read_to_string(&edit).unwrap(), "preserve this edit");
+    fs::rename(edit, fixture.home.join("preserved")).unwrap();
+
+    for (table, column) in [
+        ("simulations", "patch"),
+        ("simulation_dispatches", "attempts"),
+        ("change_reviews", "review"),
+        ("change_reviews", "review_sha256"),
+    ] {
+        let gate = Terminal::open(&fixture, "review-change", &id);
+        let original: String = db
+            .query_row(&format!("SELECT {column} FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        let update = format!("UPDATE {table} SET {column}=?");
+        db.execute(&update, ["changed private evidence"]).unwrap();
+        reject(gate);
+        let resumed = fixture.cli(["resume", &id]);
+        assert!(!resumed.status.success());
+        assert!(!text(&resumed.stderr).contains("changed private evidence"));
+        db.execute(&update, [original]).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn review_upgrades_an_older_database_only_when_explicitly_requested() {
+    let (fixture, _, id) = super::simulation::prepared_workflow();
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let db = fixture.enterprise_db();
+    db.execute("DROP TABLE change_reviews", []).unwrap();
+    assert!(fixture.status(Some(&id)).status.success());
+    assert!(fixture.cli(["resume", &id]).status.success());
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='change_reviews'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    review.send(b"stop\n");
+    assert!(review.wait().success());
+    assert_change_state(&fixture, &id, "change stopped");
+    let mut closed = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(closed.wait().success());
+    assert!(text(&closed.output).contains("change stopped"));
+    assert_change_state(&fixture, &id, "change stopped");
+}

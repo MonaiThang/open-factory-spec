@@ -106,9 +106,18 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read simulation storage.")?;
-        let mut history = history(&snapshot, self.profile, plan, tree)
+        Self::simulation_at(&snapshot, self.profile, plan, tree)
+    }
+
+    pub(super) fn simulation_at(
+        snapshot: &Connection,
+        profile: Profile,
+        plan: &Plan,
+        tree: &Prepared,
+    ) -> Result<Option<Report>> {
+        let mut history = history(snapshot, profile, plan, tree)
             .context("Cannot validate the saved simulation history.")?;
-        if !has_table(&snapshot, "simulations")? {
+        if !has_table(snapshot, "simulations")? {
             ensure!(history.current.is_none(), "Missing simulation storage.");
             return Ok(None);
         }
@@ -118,7 +127,7 @@ impl Store {
                      AND git_dir=? AND check_name=?, patch, exit_code, evidence_sha256
                  FROM simulations WHERE run_id=? AND revision=?",
                 params![
-                    self.profile.name(),
+                    profile.name(),
                     plan.digest(),
                     plan.decided_at,
                     plan.target.base,
@@ -137,29 +146,42 @@ impl Store {
             )
             .optional()
             .context("Cannot read the saved simulation.")?;
-        let check = if let Some((matches, result, digest)) = saved {
+        let (check, evidence) = if let Some((matches, result, digest)) = saved {
             ensure!(
                 matches,
                 "The simulation differs from this approved workflow."
             );
             let attempts = history.current.as_ref().map(|(_, digest)| digest.as_str());
             result.validate(plan, attempts, &digest)?;
-            Some(result)
+            (Some(result), Some(digest))
         } else {
-            None
+            (None, None)
         };
+        if history.current.is_none() && check.is_some() {
+            history.contributors.include(None);
+        }
+        let change = super::change::load(
+            snapshot,
+            profile,
+            plan,
+            check.as_ref(),
+            evidence.as_deref(),
+            &history.contributors,
+        )?;
         let dispatch = history.current.map(|(dispatch, _)| dispatch);
         match &dispatch {
             Some(attempts) => ensure!(
                 attempts.produced_patch() == check.is_some(),
                 "The simulation attempts and patch check disagree."
             ),
-            None if check.is_some() => history.contributors.include(None),
-            None => return Ok(None),
+            None if check.is_none() => return Ok(None),
+            None => {}
         }
         Ok(Some(Report {
             dispatch,
             check,
+            evidence,
+            change,
             contributors: history.contributors,
         }))
     }

@@ -12,7 +12,9 @@ use uuid::Uuid;
 use crate::checkout::Target;
 use crate::private;
 use crate::settings::{Profile, Settings};
+use crate::worktree::Prepared;
 
+mod change;
 mod simulation;
 
 const MAX_BYTES: u64 = 64 * 1024;
@@ -47,7 +49,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 // Keep the BOM and line endings in the saved bytes and their digest.
-fn display_text(bytes: &[u8]) -> Result<String> {
+pub fn display_text(bytes: &[u8]) -> Result<String> {
     use GeneralCategory::*;
     ensure!(
         bytes.len() <= MAX_BYTES as usize,
@@ -132,7 +134,7 @@ impl Store {
     }
 
     pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
-        self.submit(Uuid::new_v4(), 1, target, path, workflow)
+        self.submit(Uuid::new_v4(), 1, target, path, workflow, None)
     }
 
     pub fn revise(&mut self, previous: &Plan, path: &Path) -> Result<String> {
@@ -142,6 +144,23 @@ impl Store {
             &previous.target,
             path,
             previous.workflow,
+            None,
+        )
+    }
+
+    pub fn revise_change(
+        &mut self,
+        previous: &Plan,
+        tree: &Prepared,
+        path: &Path,
+    ) -> Result<String> {
+        self.submit(
+            previous.id,
+            previous.revision + 1,
+            &previous.target,
+            path,
+            true,
+            Some((previous, tree)),
         )
     }
 
@@ -152,6 +171,7 @@ impl Store {
         target: &Target,
         path: &Path,
         workflow: bool,
+        change_request: Option<(&Plan, &Prepared)>,
     ) -> Result<String> {
         let mut bytes = Vec::new();
         private::open_plan(path)?
@@ -163,6 +183,18 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open plan storage for update.")?;
+        let predecessor = if let Some((previous, tree)) = change_request {
+            let report = change::current(&tx, self.profile, previous, tree)?;
+            ensure!(
+                report
+                    .change
+                    .is_some_and(|review| review.state == "revision_requested"),
+                "A new plan requires a revision request."
+            );
+            "approved"
+        } else {
+            "revision_requested"
+        };
         // A stop can win while the replacement is being read. Check the
         // predecessor in the same write that claims the next revision.
         let inserted = tx
@@ -172,7 +204,7 @@ impl Store {
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
                  WHERE ?2=1 OR EXISTS (
                      SELECT 1 FROM plans WHERE run_id=?1 AND revision=?2-1 AND profile=?3
-                     AND state='revision_requested' AND checkout=?4 AND repository=?5 AND base=?6
+                     AND state=?9 AND checkout=?4 AND repository=?5 AND base=?6
                  )",
                 params![
                     id.to_string(),
@@ -182,7 +214,8 @@ impl Store {
                     target.repository,
                     target.base,
                     bytes,
-                    digest(&bytes)
+                    digest(&bytes),
+                    predecessor
                 ],
             )
             .context("Cannot save this revision. Check the current run status.")?;
@@ -190,6 +223,30 @@ impl Store {
             inserted == 1,
             "This revision request is stale. Check status."
         );
+        if revision > 1 && workflow && has_table(&tx, "worktrees")? {
+            // Advance only the active plan pointer. The original Git registration,
+            // approvals, dispatches, checks and review records stay intact.
+            let updated = tx
+                .execute(
+                    "UPDATE worktrees SET revision=?1, digest=?2
+                 WHERE run_id=?3 AND revision=?1-1 AND profile=?4 AND repository=?5 AND base=?6
+                   AND git_dir IS NOT NULL
+                   AND digest=(SELECT digest FROM plans WHERE run_id=?3 AND revision=?1-1)",
+                    params![
+                        revision,
+                        digest(&bytes),
+                        id.to_string(),
+                        self.profile.name(),
+                        target.repository,
+                        target.base
+                    ],
+                )
+                .context("Cannot retain the worktree for the new revision.")?;
+            ensure!(
+                change_request.is_none() || updated == 1,
+                "The reviewed worktree changed."
+            );
+        }
         if revision == 1 && workflow {
             // Older databases gain the empty table on first use. Never enrol
             // existing runs, even when a manual plan is revised or approved.
@@ -440,8 +497,13 @@ impl Store {
     pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
         let (snapshot, workflow) = self.plan_snapshot()?;
+        let change = if has_table(&snapshot, "change_reviews")? {
+            "(SELECT state FROM change_reviews WHERE run_id=p.run_id AND revision=p.revision)"
+        } else {
+            "NULL"
+        };
         let sql = format!(
-            "SELECT run_id, revision, state, {workflow} FROM plans p
+            "SELECT run_id, revision, state, {workflow}, {change} FROM plans p
              WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
                AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
              ORDER BY rowid DESC"
@@ -457,14 +519,27 @@ impl Store {
                         row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, bool>(3)?,
+                        row.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
             .context("Cannot read run status.")?
             .map(|row| {
-                let (raw, revision, state, workflow) = row.context("Invalid stored run.")?;
+                let (raw, revision, state, workflow, change) =
+                    row.context("Invalid stored run.")?;
                 let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
-                Ok(self.summary(id, revision, &state, workflow))
+                let mut summary = self.summary(id, revision, &state, workflow);
+                if let Some(change) = change {
+                    ensure!(
+                        matches!(
+                            change.as_str(),
+                            "approved" | "stopped" | "revision_requested" | "pending" | "paused"
+                        ),
+                        "Unknown change state."
+                    );
+                    summary.push_str(&format!("  simulated change {change}"));
+                }
+                Ok(summary)
             })
             .collect::<Result<Vec<_>>>()?;
 

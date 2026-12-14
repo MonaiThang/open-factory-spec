@@ -1,5 +1,6 @@
 //! Local plan review and workflow recovery. No operation dispatches a worker.
 
+mod change_review;
 mod checkout;
 mod failover;
 mod private;
@@ -45,6 +46,13 @@ enum Command {
     Status { run_id: Option<Uuid> },
     /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
+    /// Review the simulated patch independently and decide in a private terminal.
+    ReviewChange {
+        run_id: Uuid,
+        /// Rehearse reviewer outcomes in eligible route order.
+        #[arg(long, value_delimiter = ',')]
+        outcomes: Vec<failover::Outcome>,
+    },
     /// Reopen a workflow's pending review or report its saved checkpoint.
     Resume { run_id: Uuid },
     /// Prepare or verify a detached worktree for an approved workflow.
@@ -115,6 +123,11 @@ fn run(command: Command) -> Result<()> {
             ensure!(result.passed(), "{summary}");
             summary
         }
+        Command::ReviewChange { run_id, outcomes } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            return change_review::run(&settings, &mut store, &plan, &outcomes);
+        }
         Command::Review { run_id } | Command::Resume { run_id } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
@@ -126,12 +139,17 @@ fn run(command: Command) -> Result<()> {
         Command::Revise { run_id, plan } => {
             let mut store = Store::open(&settings, false)?;
             let previous = store.latest(run_id)?;
-            ensure!(
-                previous.state == "revision_requested",
-                "A new plan requires a revision request."
-            );
-            settings.verify_target(&previous.target)?;
-            store.revise(&previous, &plan)?
+            if previous.workflow && previous.state == "approved" {
+                let tree = simulation::prepared(&settings, &store, &previous)?;
+                store.revise_change(&previous, &tree, &plan)?
+            } else {
+                ensure!(
+                    previous.state == "revision_requested",
+                    "A new plan requires a revision request."
+                );
+                settings.verify_target(&previous.target)?;
+                store.revise(&previous, &plan)?
+            }
         }
     };
     confirm(&confirmation);
@@ -227,6 +245,31 @@ fn show_decision(output: &mut impl Write, plan: &Plan) -> Result<()> {
     output.flush().context("Cannot display the decision.")
 }
 
+fn ask_decision(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    allow_approval: bool,
+) -> Result<Decision> {
+    let choices = if allow_approval {
+        "Type approve, revise or stop > "
+    } else {
+        "Type revise or stop > "
+    };
+    match prompt(input, output, choices)?.as_str() {
+        "approve" if allow_approval => Ok(Decision::Approve),
+        "stop" => Ok(Decision::Stop),
+        "revise" => {
+            let feedback = prompt(input, output, "What needs to change? ")?;
+            ensure!(
+                !feedback.trim().is_empty(),
+                "Revision feedback is required. No decision recorded."
+            );
+            Ok(Decision::Revise(feedback.trim().to_owned()))
+        }
+        _ => anyhow::bail!("No decision recorded."),
+    }
+}
+
 fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -263,21 +306,7 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
         confirm(&store.stop_revision_request(&plan)?);
         return Ok(());
     }
-    let mut input = io::stdin().lock();
-    let response = prompt(&mut input, &mut output, "Type approve, revise or stop > ")?;
-    let decision = match response.as_str() {
-        "approve" => Decision::Approve,
-        "stop" => Decision::Stop,
-        "revise" => {
-            let feedback = prompt(&mut input, &mut output, "What needs to change? ")?;
-            ensure!(
-                !feedback.trim().is_empty(),
-                "Revision feedback is required. No decision recorded."
-            );
-            Decision::Revise(feedback.trim().to_owned())
-        }
-        _ => anyhow::bail!("No decision recorded."),
-    };
+    let decision = ask_decision(&mut io::stdin().lock(), &mut output, true)?;
     drop(output);
     if !matches!(decision, Decision::Stop) {
         let current = Settings::load()?;

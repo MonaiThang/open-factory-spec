@@ -80,15 +80,26 @@ impl Candidate {
 
 // Bundle the public profiles in the standalone binary. These synthetic model
 // slots never identify an actual provider model or authorise a live call.
-fn candidates(profile: Profile) -> Result<Vec<Candidate>> {
+fn candidates(profile: Profile, review: bool) -> Result<Vec<Candidate>> {
     let yaml = match profile {
         Profile::Enterprise => include_str!("../../profiles/enterprise.yaml"),
         Profile::Experiment => include_str!("../../profiles/experiment.yaml"),
     };
-    let settings = parse_yaml_mapping(yaml).context("Invalid implementation profile.")?;
-    let route = settings["routes"]["implementer"]
+    let settings = parse_yaml_mapping(yaml).context("Invalid simulation profile.")?;
+    if review {
+        let expected = match profile {
+            Profile::Enterprise => "different-tool",
+            Profile::Experiment => "fresh-session",
+        };
+        ensure!(
+            settings["review"].as_str() == Some(expected),
+            "Unsupported review policy."
+        );
+    }
+    let role = if review { "reviewer" } else { "implementer" };
+    let route = settings["routes"][role]
         .as_sequence()
-        .context("Missing implementation route.")?;
+        .context("Missing simulation route.")?;
     let mut candidates = Vec::new();
     for tool in route {
         match (profile, settings["retryBy"].as_str(), tool.as_str()) {
@@ -101,13 +112,13 @@ fn candidates(profile: Profile) -> Result<Vec<Candidate>> {
             {
                 candidates.extend([Candidate::OpenCodeA, Candidate::OpenCodeB]);
             }
-            _ => bail!("Unsupported implementation route."),
+            _ => bail!("Unsupported simulation route."),
         }
     }
     let mut seen = BTreeSet::new();
     ensure!(
         !candidates.is_empty() && candidates.iter().all(|c| seen.insert(c.name())),
-        "Missing or duplicate implementation candidate."
+        "Missing or duplicate simulation candidate."
     );
     Ok(candidates)
 }
@@ -125,9 +136,41 @@ pub struct Dispatch(Vec<Attempt>);
 
 impl Dispatch {
     pub fn simulate(profile: Profile, outcomes: &[Outcome]) -> Result<Self> {
+        Self::try_candidates(profile, candidates(profile, false)?, outcomes)
+    }
+
+    pub fn review(
+        profile: Profile,
+        contributors: &Contributors,
+        outcomes: &[Outcome],
+    ) -> Result<Self> {
+        let eligible: Vec<_> = candidates(profile, true)?
+            .into_iter()
+            .filter(|candidate| {
+                !contributors.unknown
+                    && (profile != Profile::Enterprise
+                        || !contributors.tools.contains(candidate.tool()))
+            })
+            .collect();
+        // An empty route is a durable pause without any reviewer session.
+        if eligible.is_empty() {
+            ensure!(
+                outcomes.is_empty(),
+                "No eligible reviewer. Omit reviewer outcomes."
+            );
+            return Ok(Self(Vec::new()));
+        }
+        Self::try_candidates(profile, eligible, outcomes)
+    }
+
+    fn try_candidates(
+        profile: Profile,
+        candidates: Vec<Candidate>,
+        outcomes: &[Outcome],
+    ) -> Result<Self> {
         let retry_on = retry_policy().context("Invalid factory failover policy.")?;
         let mut attempts = Vec::new();
-        for (index, candidate) in candidates(profile)?.into_iter().enumerate() {
+        for (index, candidate) in candidates.into_iter().enumerate() {
             let outcome = outcomes.get(index).copied().unwrap_or(Outcome::Success);
             ensure!(
                 outcome != Outcome::CliUnavailable || profile == Profile::Experiment,
@@ -162,6 +205,55 @@ impl Dispatch {
         Ok(())
     }
 
+    pub fn validate_review(&self, profile: Profile, contributors: &Contributors) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            !contributors.unknown,
+            "Cannot review with unknown attribution."
+        );
+        self.validate(profile)?;
+        ensure!(
+            profile != Profile::Enterprise
+                || self
+                    .0
+                    .iter()
+                    .all(|attempt| !contributors.tools.contains(attempt.candidate.tool())),
+            "The saved reviewer contributed to this run."
+        );
+        Ok(())
+    }
+
+    pub fn reviewer(&self) -> Option<&'static str> {
+        self.0
+            .last()
+            .filter(|attempt| attempt.outcome == Outcome::Success)
+            .map(|attempt| attempt.candidate.tool())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn attempt_lines(&self) -> Vec<String> {
+        self.0
+            .iter()
+            .map(|attempt| format!("{} {}", attempt.candidate.name(), attempt.outcome.name()))
+            .collect()
+    }
+
+    pub fn review_summary(&self) -> String {
+        if self.0.is_empty() {
+            return "Review paused. No eligible reviewer.".to_owned();
+        }
+        let mut lines = self.attempt_lines();
+        if self.reviewer().is_none() {
+            lines.push("Simulation paused. No review completed.".to_owned());
+        }
+        lines.join("\n")
+    }
+
     pub fn matches(&self, outcomes: &[Outcome]) -> bool {
         outcomes.len() <= self.0.len()
             && self.0.iter().enumerate().all(|(index, attempt)| {
@@ -178,11 +270,7 @@ impl Dispatch {
     }
 
     pub fn summary(&self) -> String {
-        let mut lines = self
-            .0
-            .iter()
-            .map(|attempt| format!("{} {}", attempt.candidate.name(), attempt.outcome.name()))
-            .collect::<Vec<_>>();
+        let mut lines = self.attempt_lines();
         if !self.produced_patch() {
             let reason = match self.last() {
                 Outcome::Partial => "Inspect the partial contribution",
@@ -205,6 +293,14 @@ pub struct Contributors {
 }
 
 impl Contributors {
+    pub fn attribution(&self) -> Vec<&'static str> {
+        let mut names: Vec<_> = self.tools.iter().copied().collect();
+        if self.unknown {
+            names.push("unknown");
+        }
+        names
+    }
+
     pub fn include(&mut self, dispatch: Option<&Dispatch>) {
         let Some(dispatch) = dispatch else {
             // Pre-failover checks never recorded a tool. Do not guess one.
@@ -223,13 +319,86 @@ impl Contributors {
     }
 
     pub fn summary(&self) -> String {
-        let mut names: Vec<_> = self.tools.iter().copied().collect();
-        if self.unknown {
-            names.push("unknown");
-        }
+        let mut names = self.attribution();
         if names.is_empty() {
             names.push("none");
         }
         format!("Simulated contributors  {}", names.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn review_excludes_all_enterprise_contributors() {
+        let mut contributors = Contributors::default();
+        contributors.include(Some(&Dispatch::simulate(Profile::Enterprise, &[]).unwrap()));
+        let review = Dispatch::review(Profile::Enterprise, &contributors, &[]).unwrap();
+        assert_eq!(review.reviewer(), Some("claude-code"));
+        assert!(
+            review
+                .validate_review(Profile::Enterprise, &contributors)
+                .is_ok()
+        );
+        contributors.include(Some(
+            &Dispatch::simulate(
+                Profile::Enterprise,
+                &[Outcome::Unavailable, Outcome::Success],
+            )
+            .unwrap(),
+        ));
+        let paused = Dispatch::review(Profile::Enterprise, &contributors, &[]).unwrap();
+        assert_eq!(paused.len(), 0);
+        assert_eq!(paused.reviewer(), None);
+        assert!(
+            review
+                .validate_review(Profile::Enterprise, &contributors)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn review_retries_only_clean_failures() {
+        let contributors = Contributors::default();
+        let review =
+            Dispatch::review(Profile::Experiment, &contributors, &[Outcome::RateLimited]).unwrap();
+        assert_eq!(review.len(), 2);
+        assert_eq!(review.reviewer(), Some("opencode"));
+        assert!(
+            review
+                .review_summary()
+                .contains("opencode/simulated-a rate-limited\nopencode/simulated-b success")
+        );
+        assert!(
+            review
+                .validate_review(Profile::Experiment, &contributors)
+                .is_ok()
+        );
+        let paused =
+            Dispatch::review(Profile::Enterprise, &contributors, &[Outcome::Denied]).unwrap();
+        assert_eq!(paused.len(), 1);
+        assert!(paused.reviewer().is_none());
+        assert!(paused.review_summary().contains("paused"));
+        assert!(
+            Dispatch::review(
+                Profile::Enterprise,
+                &contributors,
+                &[Outcome::Denied, Outcome::Success]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unknown_attribution_pauses_review() {
+        let mut contributors = Contributors::default();
+        contributors.include(None);
+        for profile in [Profile::Enterprise, Profile::Experiment] {
+            let paused = Dispatch::review(profile, &contributors, &[]).unwrap();
+            assert_eq!(paused.len(), 0);
+            assert!(paused.reviewer().is_none());
+        }
     }
 }

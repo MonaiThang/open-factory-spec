@@ -3,7 +3,8 @@
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal decisions in
 SQLite. It can prepare an isolated Git worktree for an approved,
-owner-supplied plan and rehearse a change with a synthetic patch.
+owner-supplied plan and rehearse implementation, independent review and
+a final human decision with a synthetic patch.
 It does not call agents, start triggers or spend model credits.
 
 ## Review a plan locally
@@ -102,7 +103,7 @@ the latest saved plan and decision, even if the original file has changed.
 | --- | --- |
 | `pending` | Reopens the saved plan for an interactive decision. |
 | `revision_requested` | Shows the feedback in a private terminal. Press Enter to keep the request open or type `stop`. Submit a replacement with `revise` as above. |
-| `approved` | Checks the decision timestamp, plan digest, registered checkout, origin and base commit. Reports worktree readiness and any saved simulation result. |
+| `approved` | Checks the decision timestamp, plan digest, registered checkout, origin and base commit. Reports worktree readiness, simulation evidence and any saved change review state. |
 | `stopped` | Reports the closed workflow. |
 
 `resume` is read-only for an approved workflow. It confirms a ready worktree
@@ -144,23 +145,23 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- resume R
 ```
 
 By default the first simulated implementer succeeds. The simulator proposes
-adding `factory-simulation.txt` and runs `git apply --check --index`
-in the prepared worktree. Git checks whether
-the patch would apply without writing the file or changing the index.
+adding `factory-simulation.txt` and runs `git apply --check --index` in the
+prepared worktree. Git checks whether the patch would apply without
+writing the file or changing the index.
 If that file already exists at the approved commit, the check fails and
 `simulate` exits with an error. The existing file stays untouched.
 
 The runner saves the ordered attempts and any synthetic patch, check,
 exit code and evidence digest together in the profile's private SQLite
 database. Both `resume` and a repeat `simulate` revalidate the workflow,
-worktree and evidence before
-reporting the saved result. If interrupted before the save, run `simulate`
+worktree and evidence before reporting the saved result. If interrupted
+before the save, run `simulate`
 again with the original options. `resume` never starts a simulation.
 
 A pass means Git accepted the synthetic patch. The simulator never
 implements the plan, executes commands from it or runs project checks.
-The `approved` state in `status` still refers to the plan. Simulation
-cannot approve a change.
+The first `approved` in `status` refers to the plan. The terminal records
+the simulated change decision separately.
 
 ### Rehearse automatic failover
 
@@ -199,8 +200,44 @@ A pause skips the patch check and returns a non-zero exit code. Use
 outcomes. Use a new workflow to try another scenario.
 
 Contributors are tracked by tool across the run's revisions. Earlier
-simulations without attempt records show unknown attribution. The runner
-does not select a reviewer or grant change approval.
+simulations without attempt records show unknown attribution.
+
+## Review a simulated change
+
+After `simulate` records a patch and Git check, use a private terminal
+in the same profile. You can review a failed check too.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- review-change RUN-ID
+```
+
+The runner assigns a fresh simulated session to each reviewer attempt.
+Enterprise tries Claude Code then Codex, excluding every tool that
+contributed to any revision. Experiments use OpenCode in a fresh simulated
+session. To rehearse a reviewer failure, add `--outcomes rate-limited`
+on the first review. Only eligible candidates can take over.
+
+The local review checks that the synthetic patch adds only the expected
+file for this run, plan revision, plan digest and base. Inspect the saved
+plan, patch, contributors, Git result, reviewer attempts and findings
+before deciding.
+
+| Decision | Result |
+| --- | --- |
+| `approve` | Available only after an independent simulated review and a passing check for this exact patch. Records approval of the simulation. |
+| `revise` | Saves private feedback. Submit a replacement with `revise RUN-ID --plan "PLAN"`, approve the new plan with `review`, then repeat `prepare`, `simulate` and `review-change`. The same worktree and earlier contributors are retained. |
+| `stop` | Closes the run and preserves the evidence locally. |
+
+If attribution is unknown or no reviewer succeeds, press Enter to keep the
+review paused or type `stop`. A failed Git check allows only `revise` or
+`stop`. The runner rechecks the worktree and saved evidence before saving
+a decision. A stale prompt cannot replace another terminal's decision.
+
+Use `status` or `resume` to see the checkpoint without exposing the patch
+or feedback. Reopen `review-change` to continue an interrupted prompt or
+read a recorded decision. The same reviewer sessions and findings are
+reused. No decision applies a patch, calls a live agent, publishes changes
+or approves a real implementation.
 
 ## Build a standalone executable
 
@@ -216,12 +253,13 @@ With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
 Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
-`prepare` and `simulate`.
+`prepare`, `simulate` and `review-change`.
 
 ## Planned agent workflow
 
 [The blueprint](factory.yaml) describes the full workflow. Automated
-planning, execution, verification and change approval are pending.
+planning, live agent execution, project checks and review of real changes
+are pending.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification
