@@ -7,8 +7,8 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 > `factory/SETUP.md` on `feature/monai-personal-factory`.
 > Use the supplied Git bundle if the branch is unpublished.
 > Ask me for missing checkout paths and tool approvals. Preserve existing
-> settings. Report what you verified and what still needs attention. Keep
-> private details out of Git.
+> settings. Run the definition tests. Report what you verified and what
+> still needs attention. Keep private details out of Git and the report.
 
 This guide prepares the checkout and private configuration for the
 [personal factory](README.md). The local runner is still pending. Stop
@@ -32,12 +32,14 @@ Linux home directory and use Linux installations of Git and the selected
 tools. Keep configuration and state separate from native Windows.
 
 After installation, check `git --version` again. Run the remaining steps
-as the signed-in user. Stop if a command fails.
+as the signed-in user. If a command fails, follow the recovery steps
+below or stop and report the problem.
 
 ## 2. Check out the personal branch
 
 Choose one method below. The Git commands work in Unix shells and PowerShell.
-Warp's `main` contains only the specification.
+If the fork does not list the feature branch, use the bundle or an existing
+local checkout. Warp's `main` contains only the specification.
 
 ### Clone the published branch
 
@@ -74,10 +76,12 @@ Confirm that `origin` points to the personal fork. Run `git status --short --bra
 If you find local changes, leave that checkout untouched. Use a fresh clone
 in another directory. Do not stash or reset the owner's work.
 
-In a clean checkout, run `git fetch origin` and `git branch --all`.
-If the branch exists only on another computer, use the bundle method instead.
+In a clean checkout, run `git fetch origin` and `git branch --list`.
+To check publication, run `git ls-remote --heads origin refs/heads/feature/monai-personal-factory`.
+A clone from a bundle can still list a remote branch that GitHub lacks.
+If the branch exists only on another computer, use the bundle method.
 Otherwise, run `git switch feature/monai-personal-factory`.
-If the remote branch exists, run
+Only if `git ls-remote` returned the branch, run
 `git merge --ff-only origin/feature/monai-personal-factory`.
 Stop if the branches have diverged.
 
@@ -106,9 +110,20 @@ the counts. Keep rebases and pushes separate from machine setup.
 
 ### Protect your commit identity
 
-Git clones do not carry over repository-local identity settings. Before
-committing, confirm the public username and [GitHub no-reply address](https://github.com/settings/emails)
-with the owner. Replace both placeholders and set them only in this checkout.
+Cloning does not copy the source checkout's Git identity. Confirm the
+public username and [GitHub no-reply address](https://github.com/settings/emails)
+with the owner. Check both local values privately. Exit code 1 with no
+output means the key is unset.
+
+```sh
+git config --local --get-all user.name
+git config --local --get-all user.email
+```
+
+Keep matching values. If a key has multiple values, stop for the owner to
+resolve them. Ask before replacing a different value. For each unset key
+or approved replacement, substitute the confirmed value and run only the
+matching line. Leave global settings unchanged.
 
 ```sh
 git config --local user.name "YOUR-GITHUB-USERNAME"
@@ -117,81 +132,16 @@ git config --local user.email "YOUR-GITHUB-NOREPLY-ADDRESS"
 
 Check `git var GIT_AUTHOR_IDENT` and `git var GIT_COMMITTER_IDENT` privately.
 Stop if either identity differs from the approved one. Report only whether
-they match. These settings apply to new commits.
+they match. New settings apply to future commits. Review existing history
+separately before sharing it.
 
-## 3. Check the requested tools
+## 3. Prepare private settings
 
-Check only the selected profiles. For each command in the table, run
-`command -v codex` in a Unix shell or `Get-Command -Name codex` in PowerShell,
-replacing `codex` with the command name. Confirm the result points to the
-intended tool in the selected environment.
-
-For missing tools, use the vendor's installation instructions with the
-owner's approval. Check for command name conflicts before installing.
-Let the owner sign in through each tool. Never ask for tokens in chat
-or copy credentials from another machine.
-
-| Profile | Command | Use |
-| --- | --- | --- |
-| Enterprise | `codex` | [Codex](https://developers.openai.com/codex/cli/) handles ordinary coding tasks first. |
-| Enterprise | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) reviews changes and takes over eligible failed tasks. |
-| Enterprise | `acli` | Use [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) only to search internal knowledge sources and return source links. |
-| Enterprise | `grok` | [Grok Build](https://docs.x.ai/build/overview) handles approved triggers and specialist skills from the private list. |
-| Experiment | `opencode` | [OpenCode](https://opencode.ai/docs/) handles personal experiments exclusively. |
-
-On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
-musl, report Grok tasks as unavailable. On native Windows, use the standalone
-OpenCode CLI binary for the machine's architecture.
-
-### Verify enterprise tools
-
-Preserve native model settings. The first Rovo Dev command can download a
-plug-in for the current Atlassian CLI version. Confirm approval before
-that download. Run these checks locally without submitting a prompt.
-Report only versions and sign-in status. Keep account details and
-configuration output private.
-
-| Tool | Check | If the check fails |
-| --- | --- | --- |
-| Codex | `codex --version` and `codex login status` | For a configuration error, check other installed versions first. For a missing sign-in, ask the owner to run `codex login` with the selected executable. |
-| Claude Code | `claude --version` and `claude auth status` | Ask the owner to run `claude auth login` if signed out. |
-| Rovo Dev | `acli rovodev --version` and `acli rovodev auth status` | If unauthorised, ask the owner to run `acli rovodev auth login`. |
-| Grok Build | `grok --version`, `grok whoami` and `grok inspect` | Read the sign-in message. `grok whoami` can exit successfully while signed out. Ask the owner to run `grok login` if needed. |
-
-If Codex rejects a configured reasoning level, list installed versions with
-`type -a codex` in Bash or Zsh, or `Get-Command codex -All` in PowerShell.
-On macOS the ChatGPT app can include a newer CLI. Check each candidate
-with its full path and record the compatible one in step 4. After any
-sign-in, repeat the corresponding status check.
-
-On macOS, `grok-build` can launch Cursor. The official Grok installer
-can also replace an existing `agent` command. If that name is taken, use
-a temporary home for the installer's command links, keep `GROK_HOME`
-pointed at the owner's Grok directory, and link only `grok` into the user's
-bin directory. Verify the original `agent` still resolves to the same tool.
-
-Compare the skills in `grok inspect` with the owner's approved list in
-step 4. Grok searches `~/.agents/skills/` and `~/.grok/skills/`. Installation
-alone does not grant approval. Keep skill names and inspection output private.
-Report the number of missing or disabled skills.
-
-### Verify experiment tools
-
-For experiments, use a personal environment without work credentials,
-internal integrations, or enterprise skills. Compare the [pricing table](https://opencode.ai/docs/console/models/#pricing)
-with the [live catalogue](https://opencode.ai/inference/v1/models). Choose
-only available OpenCode chat models that support tools and have zero input,
-output, and applicable cache charges. Check auxiliary models, including
-session titles and subagents. If any price is uncertain or a paid fallback
-remains possible, leave experiments disabled. Free providers may retain inputs.
-
-## 4. Create private storage
-
-Check the paths for your platform before writing files. If a target is a
-symlink, a Windows junction, or inside a Git checkout, resolve the location
-with the owner first. Run only the steps for your shell. Verify permissions
-before you restore any private data. Both procedures preserve an existing
-repository list.
+Run only the steps for your shell. Before writing files, check the target
+and its existing parent directories for unexpected write access, symlinks,
+Windows junctions and Git checkouts. Resolve any concerns with the owner.
+Verify permissions before restoring private data. Both procedures preserve
+an existing repository list.
 
 ### macOS, Linux and WSL
 
@@ -220,8 +170,9 @@ list (`600`). Flag wider permissions on existing files for review.
 
 ### Native Windows
 
-Use the current user's local application data directory. Check that its
-permissions restrict access to the owner and trusted system administrators.
+Use the current user's local application data directory. Check inherited
+permissions on existing folders with `Get-Acl`. Confirm that only the
+owner and trusted system administrators have access.
 
 ```powershell
 $root = Join-Path $env:LOCALAPPDATA 'open-factory'
@@ -260,18 +211,22 @@ optional `settings.yaml`, and selected folders from `skills/` in the old
 `$config`. Use an approved encrypted transfer to a private folder outside
 Git. Exclude credentials, run history, databases, and approvals.
 
-Review the transferred files locally. Merge only the settings and skills
-the owner selects into `$config/settings.yaml` and `$config/skills/`.
-Keep a private backup of each existing file before editing it. If no files
-are available, create the settings below and register checkouts from scratch.
+Review the transferred files locally. Keep a private backup of each
+existing file before editing it. Give `settings.yaml` the same private
+permissions as `repositories.yaml`. On Unix, if the file is missing, run
+`(umask 077 && touch "$config/settings.yaml")` before adding settings.
+
+Merge only the owner's selected settings into `$config/settings.yaml`.
+Keep approved skill folders in `$config/skills/` for step 4. Register
+checkouts in step 5.
 
 ### Record the selected profile
 
 Record the owner's default profile in `$config/settings.yaml`. Use
 `enterprise` or `experiment`. If both are requested, confirm the default.
-Omit `executables` unless a tool needs a machine-specific path. Recheck
-any paths copied from another computer. This example selects the Codex CLI
-bundled with ChatGPT on macOS.
+For experiments alone, use `profile: experiment` without enterprise settings.
+Omit `executables` unless a tool needs a machine-specific path. This example
+selects the Codex CLI bundled with ChatGPT on macOS.
 
 ```yaml
 profile: enterprise
@@ -282,16 +237,156 @@ executables:
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
 ```
 
-Use the same private permissions as `repositories.yaml`. On Unix, if the
-file is missing, run `(umask 077 && touch "$config/settings.yaml")` before
-editing it. Until the runner is available, use the recorded path explicitly
-for checks. This file does not change the shell's command search order.
-
 For enterprise use, add only the exact skill names the owner approves to
-`specialistSkills.enterprise.grok-build` in this private file. Check each
-name against `grok inspect` on this machine. A missing or empty list means
-no specialist skills are approved. Keep this section out of experiment
-settings and never copy skill names into the public checkout.
+`specialistSkills.enterprise.grok-build` in this private file. A missing or
+empty list means no specialist skills are approved. Keep skill names out of
+the public checkout.
+
+## 4. Check the requested tools
+
+Check only the requested profiles. Private `executables` settings do not
+change the shell's search order. Check each configured path on this
+machine before running it. Substitute that path for the command name in
+every example, including sign-ins. For example, use `"$grokPath" inspect`
+on Unix or `& $grokPath inspect` in PowerShell with the verified path.
+If no path is set, use `command -v grok` or `Get-Command grok`, replacing
+`grok` with the relevant command.
+
+For missing tools, use the vendor's installation instructions with the
+owner's approval. Check for command name conflicts before installing.
+Let the owner handle any sign-in. Never ask for tokens in chat or copy
+credentials from another machine. Run the checks without sending a prompt.
+
+| Profile | Command | Use |
+| --- | --- | --- |
+| Enterprise | `codex` | [Codex](https://developers.openai.com/codex/cli/) handles ordinary coding tasks first. |
+| Enterprise | `claude` | [Claude Code](https://code.claude.com/docs/en/setup) reviews changes and takes over eligible failed tasks. |
+| Enterprise | `acli` | Use [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) only to search internal knowledge sources and return source links. |
+| Enterprise | `grok` | [Grok Build](https://docs.x.ai/build/overview) handles approved triggers and specialist skills from the private list. |
+| Experiment | `opencode` | [OpenCode](https://opencode.ai/docs/) handles personal experiments exclusively. |
+
+On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
+musl, report Grok tasks as unavailable. On native Windows, use the standalone
+OpenCode CLI binary for the machine's architecture.
+
+### Verify Codex for enterprise use
+
+Read `executables.codex` from `$config/settings.yaml` first. Use its verified
+absolute path, including the filename. Only use the command name `codex`
+when there is no override and the shell finds the right CLI.
+
+In a Unix shell, set `codexPath='VERIFIED-PATH-OR-COMMAND'` with the
+selected value. Run both checks with the same executable.
+
+```sh
+"$codexPath" --version
+"$codexPath" login status
+```
+
+In PowerShell, set `$codexPath = 'VERIFIED-PATH-OR-COMMAND'` with the
+selected value. Use the call operator for paths with spaces.
+
+```powershell
+& $codexPath --version
+& $codexPath login status
+```
+
+If signed out, ask the owner to run `"$codexPath" login` or
+`& $codexPath login` in the same shell. Repeat the status check.
+
+If the path is stale or the CLI rejects a configured reasoning level,
+check other versions with `type -a codex` in Bash or Zsh, or
+`Get-Command codex -All` in PowerShell. On macOS, also check the app path
+in step 3. Repeat both checks with each candidate's full path. Confirm
+the working path with the owner before updating the private override.
+Preserve the owner's model settings.
+
+### Verify the other enterprise tools
+
+The first Rovo Dev command can download a plug-in for the current
+Atlassian CLI version. Confirm approval before that download. Repeat
+the status check after each sign-in. Keep account details and
+configuration output private.
+
+| Tool | Check | If the check fails |
+| --- | --- | --- |
+| Claude Code | `claude --version` and `claude auth status` | Ask the owner to run `claude auth login` if signed out. |
+| Rovo Dev | `acli rovodev --version` and `acli rovodev auth status` | If unauthorised, ask the owner to run `acli rovodev auth login`. |
+| Grok Build | `grok --version`, `grok whoami` and `grok inspect` | Read the sign-in message. `grok whoami` can exit successfully while signed out. Ask the owner to run `grok login` if needed. |
+
+On macOS, `grok-build` can launch Cursor. The official Grok installer
+can also replace an existing `agent` command. If that name is taken, use
+a temporary home for the installer's command links, keep `GROK_HOME`
+pointed at the owner's Grok directory, and link only `grok` into the user's
+bin directory. Verify the original `agent` still resolves to the same tool.
+
+### Restore approved enterprise skills
+
+Skip this step if the private list in step 3 is empty. A copy under
+`$config/skills/` alone does not install a [Grok skill](https://docs.grok.com/build/features/skills-plugins-marketplaces).
+
+1. Run `grok inspect` privately. Keep any enabled skill that matches the
+   approved name and source. Check existing installations in
+   `$HOME/.agents/skills/` and `$HOME/.grok/skills/` before adding a copy.
+2. For each missing skill, use the owner's approved installer or restore
+   the reviewed folder from private storage. For a manual install, copy the
+   complete folder to `$HOME/.grok/skills/<skill>` on Unix or
+   `$HOME\.grok\skills\<skill>` in PowerShell. Check that it contains
+   `SKILL.md` and any referenced resources. Ask before replacing files.
+3. Run [`grok inspect --json`](https://docs.grok.com/build/cli/reference).
+   Check the exact name and source. Confirm `userInvocable` is true and
+   `collidesWith` is empty for each requested skill. If a skill is missing,
+   disabled or ambiguous, keep that task unavailable. Report counts only.
+
+### Verify free OpenCode models for experiments
+
+Run these [OpenCode checks](https://opencode.ai/docs/cli/commands/) in a
+personal environment without work credentials, integrations or skills.
+If both profiles were requested, keep the environments separate.
+Keep account details private. Do not add billing details or credits.
+If a check fails, leave experiments disabled.
+
+```sh
+opencode --version
+opencode auth list
+opencode models
+```
+
+Check the account list for unexpected connections. If you find any work
+accounts, stop and switch to a separate personal environment. In the
+model list, find an available `opencode/<model-id>` listed as free in the
+[pricing table](https://opencode.ai/docs/console/models/#pricing).
+Check the exact ID in the [public catalogue](https://opencode.ai/inference/v1/models).
+Replace `MODEL-ID` below with the part after `opencode/`. Prices can change.
+
+On Unix with `curl` and `jq`, inspect the matching entry. If either tool
+is missing, open the catalogue in a browser and inspect the same fields.
+
+```sh
+model='MODEL-ID'
+curl -q -fsSL https://opencode.ai/inference/v1/models |
+	jq -e --arg id "$model" '.data[] | select(.id == $id) | {id, type, capabilities, cost}'
+```
+
+In PowerShell, inspect the entry with its nested prices.
+
+```powershell
+$model = 'MODEL-ID'
+$catalogue = Invoke-RestMethod -Uri 'https://opencode.ai/inference/v1/models' -ErrorAction Stop
+$catalogue.data | Where-Object { $_.id -ceq $model } | ConvertTo-Json -Depth 20
+```
+
+Require one matching entry with `type` set to `chat` and
+`capabilities.tools.supported` set to `true`. Check that
+`cost.text.input.price`, `cost.text.output.price` and every applicable
+cache or other usage charge are zero. A free label alone is insufficient.
+
+Check [model defaults](https://opencode.ai/docs/models/) and overrides for
+session titles, summaries, subagents and retries. OpenCode can select another
+model if the default becomes unavailable. Require a verified free model for
+every call. If a price is unclear, a model is missing or paid fallback is
+possible, leave experiments disabled. Recheck before each run and retry.
+Free providers may retain inputs.
 
 ## 5. Register approved checkouts
 
@@ -304,7 +399,9 @@ in a Unix shell or `$checkout = 'C:/Users/example/work/example-service'` in
 PowerShell. Replace the example with the actual path. Run
 `git -C "$checkout" rev-parse --show-toplevel`. Verify the forge, owner,
 and repository name against the local `origin`. Keep remote URLs private.
-Preserve the current branch and all uncommitted files.
+Preserve the current branch and all uncommitted files. In each verified
+enterprise checkout, repeat the [skill check](#restore-approved-enterprise-skills)
+with `grok inspect --json` to catch conflicts with project skills.
 
 Back up any existing repository list privately. Merge approved entries in
 `$config/repositories.yaml` by forge, owner, and name. Check with the owner
@@ -322,6 +419,7 @@ experiment: []
 Use the absolute path reported by Git on the destination. For Linux or WSL,
 an example is `'/home/example/work/example-service'`. On Windows, use
 `'C:/Users/example/work/example-service'`. Keep the single quotes in YAML.
+Double any apostrophe inside a quoted path.
 Do not copy a drive letter into a WSL path or use shell variables in YAML.
 
 Use the same fields for a personal repository under `experiment`. Leave
@@ -331,19 +429,31 @@ for experiments.
 
 ## 6. Verify the setup
 
-From the factory checkout, run these checks in the same shell.
+From the factory checkout, run `uv --version`. If needed, install
+[uv](https://docs.astral.sh/uv/getting-started/installation/) with the
+owner's approval. The first test run may download Python 3.11 or later
+and the script's dependencies. Confirm approval for any required downloads.
+With a populated cache, replace the first command below with
+`uv run --offline --script factory/tests/test_definition.py`.
 
 ```sh
+uv run --script factory/tests/test_definition.py
 git status --short --branch
 git ls-files --error-unmatch factory/SETUP.md
 ```
 
-Confirm setup left the checkout unchanged and Git tracks the guide.
-Repeat the permission checks from step 4 for both YAML files. On Unix,
+Expect `OK`, a clean working tree and the tracked guide path. The tests
+check Warp schema compatibility, profile routes and approval rules.
+They do not check private settings or sign-ins. If the tests fail
+or cannot run, report the reason and mark validation incomplete.
+
+Repeat the permission checks from step 3 for both YAML files. On Unix,
 run `ls -l "$config/settings.yaml"` too. On Windows, include
 `(Join-Path $config 'settings.yaml')` in `$paths` before calling `Get-Acl`.
 Verify each registered path and check for overlap between profiles.
 
-Report the branch, upstream counts, number of approved repositories per
-profile, missing tools, and outstanding sign-ins. Distinguish a prepared
-computer from a verified factory run. Omit private names, paths, and credentials.
+Report the branch, upstream counts, identity match and test result. For each
+requested profile, report the repository count, CLI versions, missing tools
+and outstanding sign-ins. Include the number of unavailable approved skills
+for enterprise and the free-model check result for experiments. Report setup
+only. Omit private names, paths, credentials and raw command output.
