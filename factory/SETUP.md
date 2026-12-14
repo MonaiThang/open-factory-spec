@@ -148,6 +148,9 @@ Windows junctions and Git checkouts. Resolve any concerns with the owner.
 Verify permissions before restoring private data. Both procedures preserve
 an existing repository list.
 
+Save `settings.yaml` and `repositories.yaml` as UTF-8. The runner accepts
+UTF-8 with or without a byte order mark (BOM).
+
 ### macOS, Linux and WSL
 
 ```sh
@@ -217,13 +220,40 @@ optional `settings.yaml`, and selected folders from `skills/` in the old
 Git. Exclude credentials, run history, databases, and approvals.
 
 Review the transferred files locally. Keep a private backup of each
-existing file before editing it. Give `settings.yaml` the same private
-permissions as `repositories.yaml`. On Unix, if the file is missing, run
+existing file before editing it. If either YAML file uses UTF-16 or a
+legacy encoding, open it with its original encoding in a local editor,
+save it as UTF-8 and check that non-ASCII paths are intact.
+
+Give `settings.yaml` the same private permissions as `repositories.yaml`.
+On Unix, if the file is missing, run
 `(umask 077 && touch "$config/settings.yaml")` before adding settings.
 
 Merge only the owner's selected settings into `$config/settings.yaml`.
+For PowerShell edits, use the [UTF-8 commands below](#edit-yaml-in-powershell).
 Keep approved skill folders in `$config/skills/` for step 4. Register
 checkouts in step 5.
+
+### Edit YAML in PowerShell
+
+Windows PowerShell 5.1 [writes UTF-16LE by default](https://learn.microsoft.com/powershell/module/microsoft.powershell.core/about/about_character_encoding)
+with `Out-File`, `>` and `>>`. Use a UTF-8 editor or specify `-Encoding UTF8`
+when reading and writing either file in PowerShell 5.1 or 7.
+
+Use `$path = $registry` for the repository list or
+`$path = Join-Path $config 'settings.yaml'` for settings. For an existing
+UTF-8 file, read the complete text privately before editing it. For a new
+file, skip the read and prepare its full contents in `$yaml`.
+
+```powershell
+$yaml = Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop
+```
+
+The next command replaces the file contents. Run it only after checking
+that `$yaml` includes all existing settings to keep and the approved edits.
+
+```powershell
+Set-Content -LiteralPath $path -Value $yaml -Encoding UTF8 -NoNewline -ErrorAction Stop
+```
 
 ### Record the selected profile
 
@@ -505,7 +535,8 @@ For **both profiles sharing one settings file**, follow these steps.
 1. Run the checks below for the owner's agreed default profile.
 2. Save a private copy of the current `settings.yaml`. Temporarily change
    only the top-level `profile` to the other value (`enterprise` or
-   `experiment`). Preserve all other settings and file permissions.
+   `experiment`). Preserve UTF-8, all other settings and file permissions.
+   In PowerShell, follow the [YAML editing steps](#edit-yaml-in-powershell).
    Repeat the checks for the second profile.
 3. Restore the saved settings and permissions **even if a check fails**.
    Confirm the default is selected and run `status` again before finishing
