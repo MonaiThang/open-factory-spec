@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "scorers/<slug>/scorer.md frontmatter (0.1)",
+  "title": "scorers/<slug>/scorer.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of a scorer file. The directory segment is a stable filesystem slug; the scorer's identity is the name field. The Markdown body after the closing frontmatter fence is the required evaluation rubric.",
   "type": "object",
   "required": [

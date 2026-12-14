@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "benchmarks/<suite-slug>/suite.yaml (0.1)",
+  "title": "benchmarks/<suite-slug>/suite.yaml (0.2.0)",
   "description": "A benchmark suite manifest. The directory segment is a stable filesystem slug; name is the suite's display identity. Each entry in tasks names a file at benchmarks/<suite-slug>/tasks/<task-slug>.yaml.",
   "type": "object",
   "required": [

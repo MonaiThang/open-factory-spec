@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "webhooks/<name>.yaml (0.1)",
+  "title": "webhooks/<name>.yaml (0.2.0)",
   "description": "Custom webhook ingress source. The source's identity comes from its file name. Secret material is never embedded; secretName references a secret managed by the runtime.",
   "type": "object",
   "required": [

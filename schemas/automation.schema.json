@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "automations/<name>/automation.md frontmatter (0.1)",
+  "title": "automations/<name>/automation.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of an automation file. The automation's identity comes from its directory name. The Markdown body after the closing frontmatter fence is the run prompt.",
   "type": "object",
   "required": [

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "workers/<name>/worker.md frontmatter (0.1)",
+  "title": "workers/<name>/worker.md frontmatter (0.2.0)",
   "description": "YAML frontmatter of a worker file. The worker's identity comes from its directory name. The Markdown body after the closing frontmatter fence is the worker's prompt.",
   "type": "object",
   "additionalProperties": false,
@@ -39,6 +39,10 @@
     },
     "requiredRepos": {
       "$ref": "common.schema.json#/$defs/requiredRepos"
+    },
+    "hooks": {
+      "$ref": "common.schema.json#/$defs/hooks",
+      "description": "Replaces workerDefaults.hooks, including with an empty list. Factory-level hooks are still appended."
     },
     "networkPolicy": {
       "$ref": "common.schema.json#/$defs/networkPolicy"

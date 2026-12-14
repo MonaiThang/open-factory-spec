@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "factory.yaml (0.1)",
+  "title": "factory.yaml (0.2.0)",
   "description": "The Factory root document. Exactly one factory.yaml must exist at the Factory root.",
   "type": "object",
   "required": [
@@ -16,7 +16,7 @@
   "properties": {
     "schemaVersion": {
       "type": "string",
-      "const": "0.1",
+      "const": "0.2.0",
       "description": "Open Factory Spec version."
     },
     "name": {
@@ -76,6 +76,10 @@
     "mcpServers": {
       "$ref": "common.schema.json#/$defs/mcpServers"
     },
+    "hooks": {
+      "$ref": "common.schema.json#/$defs/hooks",
+      "description": "Hook sources appended to every worker's effective hook list. Workers cannot remove these sources."
+    },
     "networkPolicy": {
       "$ref": "common.schema.json#/$defs/networkPolicy"
     },
@@ -131,6 +135,10 @@
         },
         "mcpServers": {
           "$ref": "common.schema.json#/$defs/mcpServers"
+        },
+        "hooks": {
+          "$ref": "common.schema.json#/$defs/hooks",
+          "description": "Default hook sources inherited when a worker omits hooks."
         }
       },
       "allOf": [

@@ -11,7 +11,7 @@
 ## Example
 
 ```yaml
-schemaVersion: "0.1"
+schemaVersion: "0.2.0"
 name: acme-engineering
 description: Ships fixes, features, and crash investigations across Acme services.
 
@@ -31,6 +31,14 @@ secrets:
 mcpServers:
   linear:
     url: https://mcp.linear.app/sse
+
+hooks:
+  - format: cursor
+    repository:
+      owner: acme-eng
+      name: storefront
+    path: .cursor
+    strict: true
 
 integrations:
   - type: slack
@@ -54,6 +62,7 @@ scorerDefaults:
 - **Repositories & integrations:** Scopes which codebases workers can inspect and change, and connects the factory to collaboration and tracking tools such as Slack, Linear, or Jira.
 - **Shared defaults:** `workerDefaults` cascade down to [`workers`](./workers.md) and [`automations`](./automations.md), while `scorerDefaults` cascade independently to [`scorers`](./scorers.md).
 - **Credentials & governance:** References managed secrets by name only (values are never stored in files), attaches MCP servers and federated cloud roles, and sets outbound network policies.
+- **Hooks:** Declares ordered hook sources for workers. The example requires a runtime that supports the `cursor` hook format. See [hook inheritance and enforcement](../SPEC.md#hook-sources-and-enforcement).
 
 ## Further reading
 

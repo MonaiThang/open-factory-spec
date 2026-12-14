@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Shared Open Factory Spec Definitions (0.1)",
-  "description": "Reusable definitions shared across Open Factory Spec 0.1 documents.",
+  "title": "Shared Open Factory Spec Definitions (0.2.0)",
+  "description": "Reusable definitions shared across Open Factory Spec 0.2.0 documents.",
   "$defs": {
     "nonEmptyString": {
       "type": "string",
@@ -448,6 +448,75 @@
         }
       },
       "description": "Repositories attached to the Factory that must be eagerly prepared for every run."
+    },
+    "hooks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/hookSource"
+      },
+      "description": "Ordered hook sources."
+    },
+    "hookSource": {
+      "type": "object",
+      "required": [
+        "format",
+        "path"
+      ],
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "format": {
+          "$ref": "#/$defs/nonEmptyString",
+          "examples": [
+            "cursor"
+          ],
+          "description": "Named hook file format supported by the runtime."
+        },
+        "path": {
+          "$ref": "#/$defs/nonEmptyString",
+          "description": "Directory relative to the repository root if repository is set, or an absolute path for the runner OS otherwise."
+        },
+        "repository": {
+          "$ref": "#/$defs/requiredRepos/items",
+          "description": "Attached Factory repository containing the hook directory."
+        },
+        "strict": {
+          "type": "boolean",
+          "default": false,
+          "description": "Fail the run if the source cannot load, and deny the action if a loaded hook fails."
+        },
+        "onAsk": {
+          "type": "string",
+          "enum": [
+            "deny",
+            "fail_run"
+          ],
+          "default": "deny",
+          "description": "When no person can answer a request for approval, deny the action and either continue or fail the run."
+        },
+        "allowDeferred": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow hooks to load when the attached repository is first prepared."
+        }
+      },
+      "if": {
+        "required": [
+          "allowDeferred"
+        ],
+        "properties": {
+          "allowDeferred": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "repository"
+        ]
+      }
     },
     "taskScopeMode": {
       "type": "string",

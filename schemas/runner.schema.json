@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "runners/<name>.yaml (0.1)",
+  "title": "runners/<name>.yaml (0.2.0)",
   "description": "Execution environment specification for runs. The runner's identity comes from its file name.",
   "type": "object",
   "additionalProperties": false,

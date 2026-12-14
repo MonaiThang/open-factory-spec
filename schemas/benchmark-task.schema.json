@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "benchmarks/<suite-slug>/tasks/<task-slug>.yaml (0.1)",
+  "title": "benchmarks/<suite-slug>/tasks/<task-slug>.yaml (0.2.0)",
   "description": "One benchmark task referenced by its parent suite manifest's tasks list. The file name without extension is the task's stable slug, distinct from its title.",
   "type": "object",
   "required": [
