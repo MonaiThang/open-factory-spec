@@ -10,9 +10,10 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 > settings. Report what you verified and what still needs attention. Keep
 > private details out of Git.
 
-This revision prepares the checkout and private configuration. The local
-runner is still pending. Stop after the setup checks. Do not start a coding
-job, enable a trigger, or create an approval database by hand.
+This guide prepares the checkout and private configuration for the
+[personal factory](README.md). The local runner is still pending. Stop
+after the setup checks. Do not start a coding job, enable a trigger, or
+create an approval database by hand.
 
 ## 1. Choose a shell and check Git
 

@@ -1,0 +1,157 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["jsonschema>=4.22,<5", "referencing>=0.35,<1", "ruamel.yaml>=0.18,<0.20"]
+# ///
+"""Check the personal factory against this checkout's upstream schemas."""
+
+import json
+import unittest
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+from ruamel.yaml import YAML
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMAS = ROOT.parent / "schemas"
+
+
+def load_yaml(text):
+    return YAML(typ="safe", pure=True).load(text)
+
+
+def schema(name):
+    return json.loads((SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8"))
+
+
+def edges(stage):
+    targets = stage["to"]
+    if isinstance(targets, str):
+        return [(targets, "")]
+    return [(edge["stage"], edge["when"]) for edge in targets]
+
+
+class DefinitionTest(unittest.TestCase):
+    def setUp(self):
+        self.factory = load_yaml(self.read_file("factory.yaml"))
+        self.blueprint = self.factory["blueprint"]
+        self.stages = self.blueprint["stages"]
+        self.local = self.factory["x-local"]
+
+    def read_file(self, relative):
+        self.assertFalse(Path(relative).is_absolute())
+        path = ROOT / relative
+        self.assertEqual(path.resolve(), path)
+        self.assertTrue(path.is_relative_to(ROOT))
+        return path.read_text(encoding="utf-8")
+
+    def test_upstream_schemas_and_worker_bindings(self):
+        registry = Registry().with_resource(
+            "common.schema.json", Resource.from_contents(schema("common"))
+        )
+        Draft202012Validator(schema("factory"), registry=registry).validate(
+            self.factory
+        )
+        validator = Draft202012Validator(schema("worker"), registry=registry)
+        workers = {}
+        for path in ROOT.glob("workers/*/worker.md"):
+            text = self.read_file(path.relative_to(ROOT))
+            self.assertTrue(text.startswith("---\n"))
+            header, fence, body = text[4:].partition("\n---\n")
+            self.assertTrue(fence and body.strip(), path)
+            worker = load_yaml(header)
+            validator.validate(worker)
+            overrides = {"spawnableBy", "harness", "model", "requiredRepos"}
+            self.assertFalse(overrides & worker.keys(), path)
+            workers[path.parent.name] = worker["workerRole"]
+
+        foremen = [name for name, role in workers.items() if role == "foreman"]
+        self.assertEqual(foremen, [self.blueprint["worker"]])
+        self.assertEqual(set(workers), {s["worker"] for s in self.stages.values()})
+        self.assertEqual(self.factory["repositories"], [])
+        self.assertEqual(
+            self.factory["workerDefaults"]["harness"],
+            {"type": "local-cli", "model": ""},
+        )
+
+    def test_blueprint_paths(self):
+        self.assertEqual(self.blueprint["start"]["to"], "intake")
+        for stage in ("intake", "verify", "handoff"):
+            self.assertEqual(self.stages[stage]["worker"], self.blueprint["worker"])
+        self.assertEqual(self.stages["research"]["worker"], "researcher")
+        self.assertEqual(self.stages["review"]["worker"], "reviewer")
+        self.assertEqual(self.stages["plan"]["worker"], "planner")
+        routes = {"implement": "standard", "automation": "specialist"}
+        self.assertEqual(self.stages["implement"]["worker"], "implementer")
+        self.assertEqual(self.stages["automation"]["worker"], "automation")
+        pending = ["intake"]
+        visited = set()
+        while pending:
+            name = pending.pop()
+            if name in visited:
+                continue
+            visited.add(name)
+            if name == "end":
+                continue
+            stage = self.stages[name]
+            if isinstance(stage["prompt"], dict):
+                self.assertTrue(self.read_file(stage["prompt"]["file"]).strip())
+            for target, condition in edges(stage):
+                if target in routes:
+                    self.assertEqual(name, "plan")
+                    self.assertEqual(
+                        condition,
+                        f"plan_decision is approve and the work route is {routes[target]}.",
+                    )
+                pending.append(target)
+        self.assertEqual(visited, set(self.stages) | {"end"})
+
+    def test_each_change_requires_two_human_decisions(self):
+        for name, gate in (("plan", "plan_decision"), ("review", "change_decision")):
+            stage = self.stages[name]
+            self.assertNotIn("when", stage["gates"][gate])
+            self.assertIn(("plan", f"{gate} is revise."), edges(stage))
+            self.assertIn(("handoff", f"{gate} is stop."), edges(stage))
+        self.assertEqual(self.stages["implement"]["to"], "verify")
+        self.assertEqual(self.stages["automation"]["to"], "verify")
+        self.assertEqual(self.stages["verify"]["to"], "review")
+        self.assertEqual(self.stages["handoff"]["to"], "end")
+        self.assertEqual(len(edges(self.stages["review"])), 3)
+        self.assertIn(
+            (
+                "handoff",
+                "change_decision is approve and all required checks passed for this exact result.",
+            ),
+            edges(self.stages["review"]),
+        )
+
+    def test_profile_boundaries(self):
+        profiles = self.local["profiles"]
+        self.assertEqual(set(profiles), {"enterprise", "experiment"})
+        work = load_yaml(self.read_file(profiles["enterprise"]))
+        personal = load_yaml(self.read_file(profiles["experiment"]))
+        workers = {s["worker"] for s in self.stages.values()} - {
+            self.blueprint["worker"]
+        }
+        self.assertEqual(set(work["routes"]), workers)
+        self.assertEqual(work["models"], {"source": "native"})
+        self.assertEqual(work["routes"]["researcher"], ["rovo-dev"])
+        self.assertEqual(work["routes"]["automation"], ["grok-build"])
+        for worker in ("planner", "implementer"):
+            self.assertEqual(work["routes"][worker], ["codex", "claude-code"])
+        self.assertEqual(work["routes"]["reviewer"], ["claude-code", "codex"])
+        self.assertEqual(work["review"], "different-tool")
+        self.assertEqual(personal["models"]["source"], "opencode")
+        self.assertIs(personal["models"]["freeOnly"], True)
+        for key in ("pricing", "catalogue"):
+            self.assertTrue(personal["models"][key].startswith("https://opencode.ai/"))
+        self.assertEqual(personal["review"], "fresh-session")
+        self.assertEqual(
+            personal["routes"],
+            {worker: ["opencode"] for worker in ("planner", "implementer", "reviewer")},
+        )
+        self.assertIs(self.local["failover"]["requireNoSideEffects"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()
