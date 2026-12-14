@@ -111,6 +111,14 @@ fn check_location(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn open_plan(path: &Path) -> Result<fs::File> {
+    // Preserve symbolic links for check_location to reject, including in parent directories.
+    let path = std::path::absolute(path).context("Cannot resolve the plan file path.")?;
+    check_location(&path)?;
+    ensure!(path.is_file(), "Supply a regular UTF-8 plan file.");
+    fs::File::open(path).context("Cannot open plan file.")
+}
+
 fn directory(path: &Path, create: bool) -> Result<()> {
     check_location(path)?;
     if create && !path.exists() {

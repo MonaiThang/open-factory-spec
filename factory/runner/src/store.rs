@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -100,10 +99,8 @@ impl Store {
     }
 
     pub fn submit(&self, id: Uuid, revision: i64, target: &Target, path: &Path) -> Result<()> {
-        ensure!(path.is_file(), "Supply a regular UTF-8 plan file.");
         let mut bytes = Vec::new();
-        File::open(path)
-            .context("Cannot open plan file.")?
+        private::open_plan(path)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .context("Cannot read plan file.")?;

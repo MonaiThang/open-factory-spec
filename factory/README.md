@@ -22,8 +22,15 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
 Write one proposed change and its acceptance checks in a private UTF-8
-file outside Git. Keep it under 64 KiB and omit credentials. Replace
-`CHECKOUT` with the registered checkout root and `PLAN` with the file path.
+file outside all Git checkouts. Keep it at or below 64 KiB and omit
+credentials. Keep work plans separate from personal experiments.
+
+Both `start` and `revise` require a regular file without symbolic links,
+junctions or extra hard links. On Unix, only the owner may have access
+to the file (for example, mode `600`). On Windows, check the file's ACL
+with `Get-Acl` as described in [setup](SETUP.md#native-windows).
+From this checkout, replace `CHECKOUT` with the registered checkout root
+and `PLAN` with the plan's direct absolute path.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN"

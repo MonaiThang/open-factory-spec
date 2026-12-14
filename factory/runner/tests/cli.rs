@@ -108,7 +108,7 @@ impl Fixture {
     }
 
     fn write_private(&self, path: &Path, contents: impl AsRef<[u8]>) {
-        fs::write(path, contents).expect("write isolated configuration");
+        fs::write(path, contents).expect("write private test file");
         #[cfg(unix)]
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
             .expect("set private file mode");
@@ -206,15 +206,21 @@ impl Fixture {
         text(&output.stderr)
     }
 
+    fn start_file(&self, repo: &Repo, plan: &Path) -> Output {
+        self.command()
+            .current_dir(&self.home)
+            .arg("start")
+            .arg(&repo.path)
+            .arg("--plan")
+            .arg(plan)
+            .output()
+            .expect("start with a plan file")
+    }
+
     fn start(&self, repo: &Repo, plan_text: &str) -> String {
-        let plan = self.home.join("plan.md");
-        fs::write(&plan, plan_text).expect("write owner supplied plan");
-        let output = self.cli([
-            OsStr::new("start"),
-            repo.path.as_os_str(),
-            OsStr::new("--plan"),
-            plan.as_os_str(),
-        ]);
+        let plan = Path::new("plan.md");
+        self.write_private(&self.home.join(plan), plan_text);
+        let output = self.start_file(repo, plan);
         assert!(
             output.status.success(),
             "start failed: {}",
@@ -360,7 +366,7 @@ fn concurrent_starts_persist_distinct_run_ids() {
 
     let children = ["a", "b"].map(|name| {
         let plan = fixture.home.join(format!("{name}.md"));
-        fs::write(&plan, format!("private concurrent plan {name}")).unwrap();
+        fixture.write_private(&plan, format!("private concurrent plan {name}"));
         fixture
             .command()
             .arg("start")
@@ -405,20 +411,15 @@ fn bitbucket_accepts_ssh_origins_only_at_the_checkout_root() {
 }
 
 #[test]
-fn start_requires_registered_matching_checkout_and_private_plan() {
+fn start_requires_a_registered_matching_checkout() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");
     fixture.set_repositories(&[repo.config()], &[]);
     fixture.init();
     let unknown = fixture.repo("unknown", "other");
     let plan = fixture.home.join("plan.md");
-    fs::write(&plan, "private plan").unwrap();
-    let result = fixture.cli([
-        OsStr::new("start"),
-        unknown.path.as_os_str(),
-        OsStr::new("--plan"),
-        plan.as_os_str(),
-    ]);
+    fixture.write_private(&plan, "private plan");
+    let result = fixture.start_file(&unknown, &plan);
     assert!(!result.status.success());
 
     fixture.git(
@@ -430,14 +431,74 @@ fn start_requires_registered_matching_checkout_and_private_plan() {
             "https://github.com/elsewhere/demo.git",
         ],
     );
-    let result = fixture.cli([
-        OsStr::new("start"),
-        repo.path.as_os_str(),
-        OsStr::new("--plan"),
-        plan.as_os_str(),
-    ]);
+    let result = fixture.start_file(&repo, &plan);
     assert!(!result.status.success());
     assert!(fixture.status(None).status.success());
+    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+}
+
+#[test]
+fn experiment_rejects_plans_from_git_checkouts() {
+    let fixture = Fixture::new();
+    let work = fixture.repo("work", "work-demo");
+    let personal = fixture.repo("personal", "personal-demo");
+    fixture.set_repositories(&[work.config()], &[personal.config()]);
+    fixture.set_profile("experiment");
+    fixture.init();
+
+    let tracked = work.path.join("notes/plan.md");
+    create_private_dirs(tracked.parent().unwrap());
+    fixture.write_private(&tracked, "private work proposal");
+    fixture.git(&work.path, &["add", "notes/plan.md"]);
+    let untracked = personal.path.join("proposal.md");
+    fixture.write_private(&untracked, "untracked proposal");
+    // Linked worktrees use a .git file instead of a directory.
+    let linked = fixture.home.join("linked");
+    create_private_dirs(&linked);
+    fixture.write_private(
+        &linked.join(".git"),
+        "gitdir: ../work/.git/worktrees/linked",
+    );
+    fixture.write_private(&linked.join("plan.md"), "linked worktree proposal");
+
+    for path in [tracked, untracked, PathBuf::from("linked/plan.md")] {
+        let output = fixture.start_file(&personal, &path);
+        assert!(!output.status.success());
+        let error = text(&output.stderr);
+        assert!(error.contains("outside Git checkouts"), "{error}");
+        assert!(!error.contains(fixture.home.to_str().unwrap()));
+        assert!(!error.contains("proposal"));
+        assert!(output.stdout.is_empty());
+    }
+    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+}
+
+#[test]
+fn start_rejects_linked_or_shared_plans() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let plan = fixture.home.join("proposal.md");
+    fixture.write_private(&plan, "private proposal");
+    let reject = |path: &Path, reason: &str| {
+        let output = fixture.start_file(&repo, path);
+        assert!(!output.status.success());
+        assert!(text(&output.stderr).contains(reason));
+    };
+
+    let alias = repo.path.join("alias.md");
+    fs::hard_link(&plan, &alias).unwrap();
+    reject(&plan, "other links");
+    fs::remove_file(alias).unwrap();
+    #[cfg(unix)]
+    {
+        let link = fixture.home.join("link.md");
+        std::os::unix::fs::symlink(&plan, &link).unwrap();
+        reject(&link, "symbolic links");
+        fs::set_permissions(&plan, fs::Permissions::from_mode(0o640)).unwrap();
+        reject(&plan, "owner-only access");
+    }
     assert!(text(&fixture.status(None).stdout).contains("No runs"));
 }
 
@@ -461,7 +522,7 @@ fn status_is_safe_and_non_tty_review_or_pending_revision_is_refused() {
     assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));
 
     let revision = fixture.home.join("revision.md");
-    fs::write(&revision, "new private plan").unwrap();
+    fixture.write_private(&revision, "new private plan");
     let result = fixture.cli([
         OsStr::new("revise"),
         OsStr::new(&id),
@@ -535,13 +596,8 @@ fn invalid_plans_and_uninitialised_status_do_not_create_runs() {
         vec![b'a'; 65537],
     ];
     for contents in invalid {
-        fs::write(&plan, contents).unwrap();
-        let result = fixture.cli([
-            OsStr::new("start"),
-            repo.path.as_os_str(),
-            OsStr::new("--plan"),
-            plan.as_os_str(),
-        ]);
+        fixture.write_private(&plan, contents);
+        let result = fixture.start_file(&repo, &plan);
         assert!(!result.status.success());
     }
     assert!(text(&fixture.status(None).stdout).contains("No runs"));
@@ -703,7 +759,7 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
     fixture.init();
     let id = fixture.start(&repo, "First proposal");
     let plan = fixture.home.join("plan.md");
-    fs::write(&plan, "Updated proposal").unwrap();
+    fixture.write_private(&plan, "Updated proposal");
     let mut old = Terminal::review(&fixture, &id);
     assert!(text(&old.output).contains("First proposal"));
     assert!(!text(&old.output).contains("Updated proposal"));
@@ -712,6 +768,18 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
     deciding.send(b"revise\nInclude tests\n");
     assert!(deciding.wait().success());
     assert!(text(&fixture.status(Some(&id)).stdout).contains("revision_requested"));
+
+    let inside = repo.path.join("plan.md");
+    fixture.write_private(&inside, "proposal inside checkout");
+    let refused = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(&inside)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(text(&refused.stderr).contains("outside Git checkouts"));
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("revision 1  revision_requested"));
 
     let revised = fixture.cli([
         OsStr::new("revise"),
@@ -790,7 +858,7 @@ fn tty_review_requires_unchanged_base_and_owner_can_stop() {
     assert!(stopped.wait().success());
     assert!(text(&fixture.status(Some(&id)).stdout).contains("stopped"));
     let plan = fixture.home.join("plan.md");
-    fs::write(&plan, "replacement").unwrap();
+    fixture.write_private(&plan, "replacement");
     assert!(
         !fixture
             .cli([
