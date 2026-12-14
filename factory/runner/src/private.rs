@@ -141,6 +141,41 @@ fn directory(path: &Path, create: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn check_worktree_slot(path: &Path) -> Result<()> {
+    check_location(path)?;
+    ensure!(
+        !path
+            .try_exists()
+            .context("Cannot inspect the run directory.")?,
+        "The run directory is already occupied. Inspect it before continuing."
+    );
+    Ok(())
+}
+
+// The linked checkout contains a .git file. Check private storage up to
+// its parent, then verify the checkout itself through Git.
+pub fn check_worktree_parent(path: &Path) -> Result<()> {
+    directory(path, false)
+}
+
+pub fn lock_worktree_parent(path: &Path) -> Result<fs::File> {
+    directory(path, true)?;
+    let lock = path.join(".prepare.lock");
+    check_location(&lock)?;
+    let mut options = OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&lock).context("Cannot open worktree lock.")?;
+    check_location(&lock)?;
+    file.try_lock()
+        .context("Worktree preparation is locked. Check resume before retrying.")?;
+    Ok(file)
+}
+
 pub fn read_config(root: &Path, file: &str) -> Result<String> {
     directory(root, false)?;
     let path = root.join(file);

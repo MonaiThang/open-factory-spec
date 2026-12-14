@@ -2,8 +2,9 @@
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal decisions in
-SQLite. It uses an owner-supplied plan for now. It does not call agents,
-create worktrees, edit checkouts, start triggers or spend model credits.
+SQLite. It can prepare an isolated Git worktree for an approved,
+owner-supplied plan. It does not call agents, start triggers or spend
+model credits.
 
 ## Review a plan locally
 
@@ -101,11 +102,36 @@ the latest saved plan and decision, even if the original file has changed.
 | --- | --- |
 | `pending` | Reopens the saved plan for an interactive decision. |
 | `revision_requested` | Shows the feedback in a private terminal. Press Enter to keep the request open or type `stop`. Submit a replacement with `revise` as above. |
-| `approved` | Confirms the decision has a timestamp and checks the plan digest, registered checkout, origin and base commit. Pauses before worktree preparation. |
+| `approved` | Confirms the decision has a timestamp and checks the plan digest, registered checkout, origin and base commit. Reports whether the worktree is ready or suggests `prepare`. |
 | `stopped` | Reports the closed workflow. |
 
-Approval still ends the command. Repeating `resume` on an approved workflow
-does not change the decision, create a worktree or call an agent.
+`resume` is read-only for an approved workflow. It confirms a ready worktree
+or suggests `prepare` when preparation has not finished. Approval still
+ends the command. No agent runs.
+
+## Prepare an approved workflow
+
+Start the run with `--workflow` and approve the plan through `review` or
+`resume`. From the factory repository root, run `prepare` with its run ID.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare RUN-ID
+```
+
+Git creates a linked worktree with a detached HEAD at the saved base commit.
+Its path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
+The worktree shares Git metadata with the registered checkout and has its
+own files and index. Staged, unstaged and untracked changes in the original
+checkout stay there. The runner disables Git hooks and overrides configured
+content filters for preparation and status checks. Git LFS files remain
+pointers and submodules are not populated.
+
+After an interruption, run `resume` to check progress. Retry `prepare`
+with the same ID to finish an incomplete preparation. Both commands
+check the saved registration, detached commit and Git index. Local changes
+in the prepared worktree, including ignored files, block readiness.
+If the worktree has changed or gone missing, inspect it before continuing.
+The runner never cleans, resets or removes a worktree.
 
 ## Build a standalone executable
 
@@ -120,7 +146,8 @@ cargo build --locked --release --manifest-path factory/runner/Cargo.toml
 With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
-Use the same executable with `init`, `start`, `review`, `revise` and `resume`.
+Use the same executable with `init`, `start`, `review`, `revise`, `resume` and
+`prepare`.
 
 ## Planned agent workflow
 

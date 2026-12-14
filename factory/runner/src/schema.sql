@@ -22,3 +22,16 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     run_id TEXT NOT NULL PRIMARY KEY,
     profile TEXT NOT NULL
 );
+
+-- A reservation precedes Git. Only a verified linked checkout has a git_dir.
+CREATE TABLE IF NOT EXISTS worktrees (
+    run_id TEXT NOT NULL PRIMARY KEY REFERENCES workflow_runs(run_id),
+    profile TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    base TEXT NOT NULL,
+    path TEXT NOT NULL,
+    git_dir TEXT,
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);

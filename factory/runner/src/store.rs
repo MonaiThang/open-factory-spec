@@ -21,6 +21,12 @@ pub enum Decision {
     Stop,
 }
 
+pub enum WorktreeState {
+    Unprepared,
+    Preparing,
+    Ready(String),
+}
+
 pub struct Plan {
     pub id: Uuid,
     pub revision: i64,
@@ -70,6 +76,16 @@ fn display_text(bytes: &[u8]) -> Result<String> {
 }
 
 impl Plan {
+    pub fn verify_approval(&self, settings: &Settings) -> Result<()> {
+        ensure!(
+            self.workflow && self.state == "approved",
+            "An approved workflow plan is required."
+        );
+        self.text()?;
+        ensure!(self.decided_at.is_some(), "Missing decision timestamp.");
+        settings.verify_target(&self.target)
+    }
+
     pub fn text(&self) -> Result<String> {
         ensure!(
             digest(&self.bytes) == self.digest,
@@ -282,6 +298,109 @@ impl Store {
         tx.commit()
             .context("Cannot save the stop decision. Check status.")?;
         Ok(self.summary(plan.id, plan.revision, "stopped", plan.workflow))
+    }
+
+    pub fn worktree(&self, plan: &Plan, path: &str) -> Result<WorktreeState> {
+        // Read pre-worktree databases without upgrading them on resume.
+        let snapshot = self
+            .db
+            .unchecked_transaction()
+            .context("Cannot read worktree state.")?;
+        let available: bool = snapshot
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                 WHERE type='table' AND name='worktrees')",
+                [],
+                |row| row.get(0),
+            )
+            .context("Cannot check worktree storage.")?;
+        if !available {
+            return Ok(WorktreeState::Unprepared);
+        }
+        let record = snapshot
+            .query_row(
+                "SELECT profile=? AND revision=? AND digest=? AND repository=?
+                     AND base=? AND path=?, git_dir
+                 FROM worktrees WHERE run_id=?",
+                params![
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.repository,
+                    plan.target.base,
+                    path,
+                    plan.id.to_string()
+                ],
+                |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .context("Cannot read worktree state.")?;
+        match record {
+            None => Ok(WorktreeState::Unprepared),
+            Some((false, _)) => {
+                anyhow::bail!("The worktree reservation differs from the approved plan.")
+            }
+            Some((true, None)) => Ok(WorktreeState::Preparing),
+            Some((true, Some(dir))) => Ok(WorktreeState::Ready(dir)),
+        }
+    }
+
+    pub fn reserve_worktree(&mut self, plan: &Plan, path: &str) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open worktree storage.")?;
+        tx.execute_batch(include_str!("schema.sql"))
+            .context("Cannot initialise worktree storage.")?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
+                 SELECT run_id, profile, revision, digest, repository, base, ?1
+                 FROM plans JOIN workflow_runs USING (run_id, profile)
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state='approved'
+                   AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
+                   AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?4)",
+                params![
+                    path,
+                    plan.id.to_string(),
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.path,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.decided_at
+                ],
+            )
+            .context("Cannot reserve the worktree. Check resume before retrying.")?;
+        ensure!(inserted == 1, "This approval is stale. Check status.");
+        tx.commit().context("Cannot save the worktree reservation.")
+    }
+
+    pub fn finish_worktree(&self, plan: &Plan, path: &str, git_dir: &str) -> Result<()> {
+        let updated = self
+            .db
+            .execute(
+                "UPDATE worktrees SET git_dir=?1
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND path=?5 AND digest=?6
+                   AND (git_dir IS NULL OR git_dir=?1)",
+                params![
+                    git_dir,
+                    plan.id.to_string(),
+                    self.profile.name(),
+                    plan.revision,
+                    path,
+                    plan.digest
+                ],
+            )
+            .context(
+                "Cannot save worktree readiness. Retry prepare to verify the existing checkout.",
+            )?;
+        ensure!(
+            updated == 1,
+            "The worktree reservation has changed. Check resume."
+        );
+        Ok(())
     }
 
     pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<String> {

@@ -1,3 +1,6 @@
+#[path = "cli/worktree.rs"]
+mod worktree;
+
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -136,20 +139,7 @@ impl Fixture {
         let path = self.home.join(directory);
         fs::create_dir(&path).expect("create local Git fixture");
         self.git(&path, &["init", "--quiet"]);
-        self.git(
-            &path,
-            &[
-                "-c",
-                "user.name=Factory Test",
-                "-c",
-                "user.email=factory@example.invalid",
-                "commit",
-                "--allow-empty",
-                "--quiet",
-                "-m",
-                "fixture",
-            ],
-        );
+        self.commit(&path, "fixture");
         let repo = Repo {
             path,
             forge: "github".into(),
@@ -160,7 +150,24 @@ impl Fixture {
         repo
     }
 
-    fn git(&self, path: &Path, args: &[&str]) {
+    fn commit(&self, root: &Path, message: &str) {
+        self.git(
+            root,
+            &[
+                "-c",
+                "user.name=Factory Test",
+                "-c",
+                "user.email=factory@example.invalid",
+                "commit",
+                "--allow-empty",
+                "--quiet",
+                "-m",
+                message,
+            ],
+        );
+    }
+
+    fn git_output(&self, path: &Path, args: &[&str]) -> String {
         let mut command = Command::new("git");
         command.arg("-C").arg(path).args(args);
         self.prepare(&mut command);
@@ -170,6 +177,11 @@ impl Fixture {
             "git failed: {}",
             text(&output.stderr)
         );
+        text(&output.stdout).trim_end().to_owned()
+    }
+
+    fn git(&self, path: &Path, args: &[&str]) {
+        self.git_output(path, args);
     }
 
     fn command(&self) -> Command {

@@ -15,7 +15,7 @@ pub struct Target {
     pub base: String,
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     // Do not inherit a parent Git process's choice of repository or worktree.
     for (key, _) in env::vars_os() {
@@ -23,22 +23,36 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
             command.env_remove(key);
         }
     }
-    let mut child = command
+    command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "submodule.recurse=false",
+        ])
         .arg("-C")
         .arg(root)
-        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .context("Cannot run Git.")?;
+        .stderr(Stdio::null());
+    command
+}
+
+fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
+    let mut child = command.spawn().context("Cannot run Git.")?;
     // Drain the pipe during the timed wait, even for a misconfigured multi-URL origin.
     let stdout = child.stdout.take().context("Cannot capture Git output.")?;
     const MAX_OUTPUT: u64 = 65536;
     let reader = std::thread::spawn(move || std::io::read_to_string(stdout.take(MAX_OUTPUT + 1)));
-    match child.wait_timeout(Duration::from_secs(15)) {
+    match child.wait_timeout(timeout) {
         Ok(Some(status)) => ensure!(status.success(), "Cannot verify the Git checkout."),
         _ => {
             let _ = child.kill();
@@ -54,6 +68,11 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         text.len() <= MAX_OUTPUT as usize,
         "Unexpectedly large Git output."
     );
+    Ok(text)
+}
+
+pub fn git(root: &Path, args: &[&str]) -> Result<String> {
+    let text = run_git(git_command(root).args(args), Duration::from_secs(15))?;
     let mut lines = text.lines();
     let first = lines.next().context("Missing Git root, origin or base.")?;
     ensure!(
@@ -61,6 +80,70 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
         "Expected a single Git root, origin and base."
     );
     Ok(first.to_owned())
+}
+
+// Checkout and status can invoke external content filters. Override only
+// the configured driver keys for this command, leaving Git settings intact.
+fn worktree_command(root: &Path) -> Result<Command> {
+    let names = run_git(
+        git_command(root).args(["config", "--null", "--name-only", "--list"]),
+        Duration::from_secs(15),
+    )?;
+    let mut command = git_command(root);
+    for key in names
+        .split_terminator('\0')
+        .filter(|key| key.starts_with("filter."))
+    {
+        match key.rsplit('.').next() {
+            Some("process" | "smudge" | "clean") => command.arg("-c").arg(format!("{key}=")),
+            Some("required") => command.arg("-c").arg(format!("{key}=false")),
+            _ => continue,
+        };
+    }
+    Ok(command)
+}
+
+pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Result<()> {
+    let destination = path.to_str().context("Worktree path must be UTF-8.")?;
+    // Pass the locked file as empty stdin so Git retains a handle if the
+    // parent process is interrupted during checkout.
+    let input = lock
+        .try_clone()
+        .context("Cannot retain the worktree lock.")?;
+    run_git(
+        worktree_command(Path::new(&target.path))?
+            .stdin(input)
+            .args([
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                "--",
+                destination,
+                &target.base,
+            ]),
+        Duration::from_secs(300),
+    )
+    .context("Git could not prepare the worktree. Inspect the run directory before continuing.")?;
+    Ok(())
+}
+
+pub fn check_clean(path: &Path) -> Result<()> {
+    let status = run_git(
+        worktree_command(path)?.args([
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=normal",
+            "--ignored",
+        ]),
+        Duration::from_secs(60),
+    )?;
+    ensure!(
+        status.is_empty(),
+        "The worktree has local changes. Inspect it before continuing."
+    );
+    Ok(())
 }
 
 fn origin(remote: &str) -> Result<String> {

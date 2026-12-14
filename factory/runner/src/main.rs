@@ -4,6 +4,7 @@ mod checkout;
 mod private;
 mod settings;
 mod store;
+mod worktree;
 
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -44,6 +45,8 @@ enum Command {
     Review { run_id: Uuid },
     /// Reopen a workflow's pending review or report its saved checkpoint.
     Resume { run_id: Uuid },
+    /// Prepare or verify a detached worktree for an approved workflow.
+    Prepare { run_id: Uuid },
     /// Submit a replacement after the owner requested a revision.
     Revise {
         run_id: Uuid,
@@ -86,6 +89,15 @@ fn run(command: Command) -> Result<()> {
             let summaries = Store::open(&settings, false)?.status(run_id)?;
             return show_status(&summaries);
         }
+        Command::Prepare { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            worktree::prepare(&settings, &mut store, &plan)?;
+            format!(
+                "{run_id}  revision {}  isolated worktree ready",
+                plan.revision
+            )
+        }
         Command::Review { run_id } | Command::Resume { run_id } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
@@ -116,12 +128,7 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     );
     let checkpoint = match plan.state.as_str() {
         "pending" | "revision_requested" => return review(settings, store, plan),
-        "approved" => {
-            plan.text()?;
-            ensure!(plan.decided_at.is_some(), "Missing decision timestamp.");
-            settings.verify_target(&plan.target)?;
-            "Paused before worktree preparation. No work has started."
-        }
+        "approved" => worktree::checkpoint(settings, store, &plan)?,
         "stopped" => "This workflow is closed.",
         _ => anyhow::bail!("Unknown workflow state."),
     };
