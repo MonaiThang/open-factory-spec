@@ -5,15 +5,15 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 > Set up `MonaiThang/open-factory-spec` on this computer for [enterprise,
 > experiment, or both]. Identify the operating system and shell. Follow
 > `factory/SETUP.md` on `feature/monai-personal-factory`.
-> Use the supplied Git bundle if the branch is unpublished.
+> Use the supplied Git bundle if the required commits are unpublished.
 > Ask me for missing checkout paths and tool approvals. Preserve existing
-> settings. Run the definition tests. Report what you verified and what
-> still needs attention. Keep private details out of Git and the report.
+> settings. Run both test suites and initialise the selected profile.
+> Report what you verified and what still needs attention. Keep private
+> details out of Git and the report.
 
-This guide prepares the checkout and private configuration for the
-[personal factory](README.md). The local runner is still pending. Stop
-after the setup checks. Do not start a coding job, enable a trigger, or
-create an approval database by hand.
+This guide prepares the checkout, private settings and local SQLite
+database for the [personal factory](README.md). Stop after setup.
+Do not submit a plan, record a decision or start a coding job.
 
 ## 1. Choose a shell and check Git
 
@@ -38,7 +38,7 @@ below or stop and report the problem.
 ## 2. Check out the personal branch
 
 Choose one method below. The Git commands work in Unix shells and PowerShell.
-If the fork does not list the feature branch, use the bundle or an existing
+If the fork lacks the required commits, use the bundle or an existing
 local checkout. Warp's `main` contains only the specification.
 
 ### Clone the published branch
@@ -49,7 +49,7 @@ Run this command from the parent directory for the new checkout.
 git clone --branch feature/monai-personal-factory https://github.com/MonaiThang/open-factory-spec.git
 ```
 
-### Transfer an unpublished branch
+### Transfer unpublished commits
 
 On the source computer, check that the branch contains the reviewed setup guide.
 Bundles include commit messages, author and committer details, and earlier
@@ -59,6 +59,7 @@ If the bundle already exists, choose a fresh filename on both computers.
 
 ```sh
 git cat-file -e feature/monai-personal-factory:factory/SETUP.md
+git cat-file -e feature/monai-personal-factory:factory/run.py
 git bundle create "$HOME/monai-factory.bundle" feature/monai-personal-factory
 ```
 
@@ -433,24 +434,49 @@ From the factory checkout, run `uv --version`. If needed, install
 [uv](https://docs.astral.sh/uv/getting-started/installation/) with the
 owner's approval. The first test run may download Python 3.11 or later
 and the script's dependencies. Confirm approval for any required downloads.
-With a populated cache, replace the first command below with
-`uv run --offline --script factory/tests/test_definition.py`.
+With a populated cache, use `uv run --offline --script` in place of
+`uv run --script` throughout this step.
 
 ```sh
 uv run --script factory/tests/test_definition.py
+uv run --script factory/tests/test_runner.py
 git status --short --branch
-git ls-files --error-unmatch factory/SETUP.md
+git ls-files --error-unmatch factory/SETUP.md factory/run.py
 ```
 
-Expect `OK`, a clean working tree and the tracked guide path. The tests
-check Warp schema compatibility, profile routes and approval rules.
-They do not check private settings or sign-ins. If the tests fail
-or cannot run, report the reason and mark validation incomplete.
+Expect `OK` from both suites, a clean working tree and both tracked paths.
+The tests check Warp schema compatibility, profile routes and local plan
+review with disposable repositories. They do not check private settings
+or sign-ins. Report skipped tests. If a suite fails or cannot run,
+report the reason and mark validation incomplete.
 
 Repeat the permission checks from step 3 for both YAML files. On Unix,
 run `ls -l "$config/settings.yaml"` too. On Windows, include
 `(Join-Path $config 'settings.yaml')` in `$paths` before calling `Get-Acl`.
 Verify each registered path and check for overlap between profiles.
+
+### Initialise the selected profile
+
+The runner recognises GitHub, Bitbucket Cloud and GitLab.com origins over
+SSH or HTTPS. Each registered checkout needs a commit on `HEAD`. Use the
+absolute root and a single `origin` URL for each checkout. Only the
+selected profile's repositories need to be present on this machine.
+
+On Windows, confirm the inherited access rules in step 3 before continuing.
+The runner checks Unix permissions but cannot verify Windows ACLs.
+
+```sh
+uv run --script factory/run.py init
+uv run --script factory/run.py status
+```
+
+Expect the selected profile and the number of verified checkouts.
+The runner creates `runs.sqlite3` under that profile's directory in
+`$state`. Confirm owner-only access on Unix or review the file's ACL on
+Windows. A new database has no runs. Repeating `init` preserves existing
+plans and decisions. Keep all state files outside Git and migration bundles.
+These checks make no agent calls. Leave [plan review](README.md#review-a-plan-locally)
+to the owner.
 
 Report the branch, upstream counts, identity match and test result. For each
 requested profile, report the repository count, CLI versions, missing tools

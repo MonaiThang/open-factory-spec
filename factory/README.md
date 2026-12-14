@@ -1,11 +1,56 @@
 # Monai's personal software factory
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
-tools. [The blueprint](factory.yaml) defines the workflow for both profiles.
-The local runner is still pending. These files describe how it must behave.
-They do not launch tools, enforce spending limits or enable triggers.
+tools. The [local runner](run.py) records plans and terminal decisions in
+SQLite. It uses an owner-supplied plan for now. It does not call agents,
+create worktrees, edit checkouts, start triggers or spend model credits.
 
-## Follow a request
+## Review a plan locally
+
+From the factory repository root, initialise the selected profile. Repeat
+`init` after changing the private registry. It checks the registered Git
+roots, origins and base commits without contacting a remote. Existing runs
+are preserved.
+
+```sh
+uv run --script factory/run.py init
+uv run --script factory/run.py status
+```
+
+Write one proposed change and its acceptance checks in a private UTF-8
+file outside Git. Keep it under 64 KiB and omit credentials. Replace
+`CHECKOUT` with the registered checkout root and `PLAN` with the file path.
+
+```sh
+uv run --script factory/run.py start "CHECKOUT" --plan "PLAN"
+```
+
+Use the first value printed by `start` as `RUN-ID`. To resume later, use
+`status` to find the ID. Review in a private terminal. The runner displays
+the saved plan, checkout, base commit and SHA-256 digest. Editing the
+source file leaves the saved revision unchanged.
+
+```sh
+uv run --script factory/run.py review RUN-ID
+```
+
+| Type at the prompt | Result |
+| --- | --- |
+| `approve` | Records approval for this revision and stops. No work starts. |
+| `revise` | Saves your feedback. Submit the next plan with `uv run --script factory/run.py revise RUN-ID --plan "PLAN"` and review it again. |
+| `stop` | Closes this run. Start a new run to reconsider the change. |
+
+If you leave the prompt without a decision, run `review` again. After
+a decision, `review` shows the saved result. If the checkout, origin or
+base changed, start a new run. Each profile uses its own `runs.sqlite3`
+under the [private state directory](SETUP.md#3-prepare-private-settings).
+It contains plaintext plan revisions, paths, decisions and feedback.
+Keep the database and any SQLite side files on this machine.
+
+## Planned agent workflow
+
+[The blueprint](factory.yaml) describes the full workflow. Automated
+planning, execution, verification and change approval are pending.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification
@@ -65,15 +110,17 @@ must understand the `local-cli` harness and `x-local` extension. The empty
 `model` delegates selection to that runner. An unresolved profile must
 stop the run. Warp's schemas leave the extension contents to the consumer.
 
-From the repository root, run the definition tests with [uv](https://docs.astral.sh/uv/).
+From the repository root, run both suites with [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv run --script factory/tests/test_definition.py
+uv run --script factory/tests/test_runner.py
 ```
 
 The tests read the [upstream schemas](../schemas/) from this checkout,
 check the worker and stage references, and verify the approval paths and
-profile restrictions. They need no private configuration or CLI sign-ins.
+profile restrictions. Runner tests use temporary homes and local Git
+repositories. Neither suite needs private configuration or CLI sign-ins.
 
 To sync a clean personal branch with Warp, confirm the remotes in
 [setup](SETUP.md#verify-the-warp-remote). Run the checks before and after
@@ -82,9 +129,11 @@ the rebase. Stop on conflicts and review any upstream schema changes.
 ```sh
 git switch feature/monai-personal-factory
 uv run --script factory/tests/test_definition.py
+uv run --script factory/tests/test_runner.py
 git fetch --no-tags upstream main
 git rebase upstream/main
 uv run --script factory/tests/test_definition.py
+uv run --script factory/tests/test_runner.py
 git diff --stat upstream/main...HEAD
 ```
 
