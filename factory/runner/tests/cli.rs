@@ -248,6 +248,25 @@ fn init_creates_separate_private_profile_databases() {
 }
 
 #[test]
+fn init_prefers_the_first_inherited_profile_over_a_fallback() {
+    for (first, fallback) in [("enterprise", "experiment"), ("experiment", "enterprise")] {
+        let fixture = Fixture::new();
+        fixture.write_private(
+            &fixture.config.join("settings.yaml"),
+            format!(
+                "base: &base {{profile: {first}}}\n\
+                 defaults: &defaults {{<<: *base}}\n\
+                 fallback: &fallback {{profile: {fallback}}}\n\
+                 <<: [*defaults, *fallback]\n"
+            ),
+        );
+        fixture.init();
+        assert!(fixture.state.join(first).join("runs.sqlite3").is_file());
+        assert!(!fixture.state.join(fallback).exists());
+    }
+}
+
+#[test]
 fn run_ids_and_status_are_isolated_by_profile() {
     let fixture = Fixture::new();
     let enterprise = fixture.repo("enterprise", "enterprise-demo");

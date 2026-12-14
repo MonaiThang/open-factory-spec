@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_yaml_ng::Value;
 
 use crate::checkout::{self, Target};
 use crate::private;
@@ -52,11 +53,34 @@ pub struct Settings {
     checkouts: HashMap<PathBuf, String>,
 }
 
+// apply_merge visits parents first. Resolve each source before merging it so
+// an inherited profile in the first source takes precedence over later ones.
+fn resolve_merges(value: &mut Value) -> Result<()> {
+    match value {
+        Value::Mapping(mapping) => {
+            for child in mapping.values_mut() {
+                resolve_merges(child)?;
+            }
+            if mapping.contains_key("<<") {
+                value.apply_merge()?;
+            }
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                resolve_merges(item)?;
+            }
+        }
+        Value::Tagged(tag) => resolve_merges(&mut tag.value)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 fn parse<T: DeserializeOwned>(yaml: &str) -> Result<T> {
     // Validate the entire mapping, including keys unused by this runner.
-    let mut document: serde_yaml_ng::Value = serde_yaml_ng::from_str(yaml)?;
+    let mut document: Value = serde_yaml_ng::from_str(yaml)?;
     ensure!(document.is_mapping(), "Expected a YAML mapping.");
-    document.apply_merge()?;
+    resolve_merges(&mut document)?;
     Ok(serde_yaml_ng::from_value(document)?)
 }
 
@@ -153,5 +177,32 @@ mod tests {
             parse::<Preferences>(settings).unwrap().profile,
             Profile::Experiment
         ));
+    }
+
+    #[test]
+    fn nested_defaults_supply_only_missing_settings() {
+        let settings = "base: &base {profile: enterprise}\n\
+                        defaults: &defaults {<<: *base}\n\
+                        <<: *defaults\n";
+        assert!(matches!(
+            parse::<Preferences>(settings).unwrap().profile,
+            Profile::Enterprise
+        ));
+        let explicit = format!("{settings}profile: experiment\n");
+        assert!(matches!(
+            parse::<Preferences>(&explicit).unwrap().profile,
+            Profile::Experiment
+        ));
+    }
+
+    #[test]
+    fn invalid_merge_sources_cannot_fall_back_to_another_profile() {
+        for invalid in ["scalar", "[invalid]", "[[]]"] {
+            let settings = format!(
+                "defaults: &defaults {{<<: {invalid}}}\n\
+                 <<: [*defaults, {{profile: experiment}}]\n"
+            );
+            assert!(parse::<Preferences>(&settings).is_err());
+        }
     }
 }
