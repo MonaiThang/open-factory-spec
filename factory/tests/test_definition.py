@@ -106,6 +106,19 @@ class DefinitionTest(unittest.TestCase):
                 pending.append(target)
         self.assertEqual(visited, set(self.stages) | {"end"})
 
+    def test_planner_receives_the_checkout_and_base_from_intake(self):
+        intake = self.stages["intake"]
+        research = self.stages["research"]
+        plan = self.stages["plan"]
+        for item in ("isolated checkout", "pinned base revision"):
+            self.assertIn(item, intake["outputs"].lower())
+            self.assertIn(item, plan["inputs"].lower())
+        self.assertIn("read-only", plan["inputs"].lower())
+        self.assertIn(("plan", "Research is skipped."), edges(intake))
+        self.assertEqual(research["inputs"], "Approved internal search question.")
+        self.assertIn(("plan", "The request includes a change."), edges(research))
+        self.assertIn(("handoff", "The request is for research only."), edges(research))
+
     def test_each_change_requires_two_human_decisions(self):
         for name, gate in (("plan", "plan_decision"), ("review", "change_decision")):
             stage = self.stages[name]

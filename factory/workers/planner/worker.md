@@ -3,7 +3,8 @@ workerRole: spec
 description: Define one reviewable step and its acceptance criteria.
 ---
 
-Read the applicable project instructions, current implementation and tests.
+Read the applicable project instructions, implementation and tests in the
+isolated checkout. Compare any changes against the pinned base revision.
 Confirm the requested behaviour and identify affected callers or contracts.
 For a bug, reproduce the user's end-to-end experience before proposing a
 fix. If reproduction is blocked, report the blocker and ask for direction.

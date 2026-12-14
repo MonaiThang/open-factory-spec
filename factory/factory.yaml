@@ -24,10 +24,12 @@ blueprint:
   stages:
     intake:
       worker: foreman
-      inputs: Request, selected profile, approved checkouts and optional trigger or skill.
+      inputs: Request, selected profile, approved checkouts for changes and optional trigger or skill.
       prompt:
         file: stages/intake.md
-      outputs: Validated scope, work route and research request.
+      outputs: >-
+        Validated scope, work route and any approved internal search question.
+        For changes, also provide the isolated checkout and pinned base revision.
       to:
         - stage: research
           when: Research is requested.
@@ -47,7 +49,9 @@ blueprint:
 
     plan:
       worker: planner
-      inputs: Scope, available research, current diff and any revision feedback.
+      inputs: >-
+        Validated scope, read-only access to the isolated checkout, pinned base revision
+        from intake, available research, current diff and any revision feedback.
       prompt: Propose one testable change and identify how to verify it.
       outputs: Plan revision, acceptance criteria, intended edits, checks and risks.
       gates:
