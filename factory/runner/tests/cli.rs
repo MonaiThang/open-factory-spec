@@ -247,6 +247,104 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer.into()
+}
+
+#[test]
+fn closed_output_preserves_committed_writes_and_real_errors() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    let init = fixture
+        .command()
+        .arg("init")
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", text(&init.stderr));
+    assert!(text(&init.stderr).contains("enterprise ready"));
+
+    let plan = fixture.home.join("plan.md");
+    fixture.write_private(&plan, "private proposal");
+    let start = fixture
+        .command()
+        .arg("start")
+        .arg(&repo.path)
+        .arg("--plan")
+        .arg(&plan)
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    let warning = text(&start.stderr);
+    assert!(start.status.success(), "{warning}");
+    assert!(warning.contains("status"));
+    assert!(!warning.contains("private proposal"));
+    assert!(!warning.contains(fixture.home.to_str().unwrap()));
+
+    let status = fixture.status(None);
+    assert!(status.status.success());
+    let runs = text(&status.stdout);
+    assert_eq!(runs.lines().count(), 1);
+    assert!(runs.contains("revision 1  pending"));
+    let id = runs.split_whitespace().next().unwrap();
+    assert!(warning.contains(id));
+
+    let silent = fixture
+        .command()
+        .arg("init")
+        .stdout(closed_pipe())
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert!(silent.success());
+
+    let failed = fixture
+        .command()
+        .arg("start")
+        .arg(&repo.path)
+        .args(["--plan", "missing.md"])
+        .current_dir(&fixture.home)
+        .stdout(closed_pipe())
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(failed.code(), Some(1));
+    assert_eq!(fixture.status(None).stdout, status.stdout);
+}
+
+#[test]
+fn status_exits_quietly_when_the_reader_closes() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let check_status = || {
+        let output = fixture
+            .command()
+            .arg("status")
+            .stdout(closed_pipe())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        assert!(output.stderr.is_empty());
+    };
+    check_status();
+    fixture.start(&repo, "proposal");
+    check_status();
+
+    let unknown = fixture
+        .command()
+        .args(["status", &uuid::Uuid::nil().to_string()])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(text(&unknown.stderr).contains("Unknown run"));
+}
+
 #[test]
 fn init_creates_separate_private_profile_databases() {
     let fixture = Fixture::new();
@@ -781,13 +879,16 @@ fn tty_review_uses_snapshot_and_rejects_stale_approval() {
     assert!(text(&refused.stderr).contains("outside Git checkouts"));
     assert!(text(&fixture.status(Some(&id)).stdout).contains("revision 1  revision_requested"));
 
-    let revised = fixture.cli([
-        OsStr::new("revise"),
-        OsStr::new(&id),
-        OsStr::new("--plan"),
-        plan.as_os_str(),
-    ]);
+    let revised = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(&plan)
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
     assert!(revised.status.success(), "{}", text(&revised.stderr));
+    assert!(text(&revised.stderr).contains(&id));
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("revision 2  pending"));
     old.send(b"approve\n");
     assert!(!old.wait().success());
     assert!(text(&fixture.status(Some(&id)).stdout).contains("pending"));

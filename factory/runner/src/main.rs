@@ -5,7 +5,7 @@ mod private;
 mod settings;
 mod store;
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             // Underlying errors can include YAML content, Git URLs or local paths.
-            eprintln!("{error}");
+            let _ = writeln!(io::stderr().lock(), "{error}");
             ExitCode::FAILURE
         }
     }
@@ -60,24 +60,26 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<()> {
     let settings = Settings::load()?;
-    match command {
+    let confirmation = match command {
         Command::Init => {
             let count = settings.verify_all()?;
             Store::open(&settings, true)?;
-            println!(
+            format!(
                 "{} ready. Verified {count} checkouts.",
                 settings.profile.name()
-            );
-            Ok(())
+            )
         }
         Command::Start { checkout, plan } => {
             let target = settings.target(&checkout)?;
-            Store::open(&settings, false)?.submit(Uuid::new_v4(), 1, &target, &plan)
+            Store::open(&settings, false)?.submit(Uuid::new_v4(), 1, &target, &plan)?
         }
-        Command::Status { run_id } => Store::open(&settings, false)?.status(run_id),
+        Command::Status { run_id } => {
+            let summaries = Store::open(&settings, false)?.status(run_id)?;
+            return show_status(&summaries);
+        }
         Command::Review { run_id } => {
             let store = Store::open(&settings, false)?;
-            review(&settings, &store, store.latest(run_id)?)
+            return review(&settings, &store, store.latest(run_id)?);
         }
         Command::Revise { run_id, plan } => {
             let store = Store::open(&settings, false)?;
@@ -87,18 +89,45 @@ fn run(command: Command) -> Result<()> {
                 "A new plan requires a revision request."
             );
             settings.verify_target(&previous.target)?;
-            store.submit(run_id, previous.revision + 1, &previous.target, &plan)
+            store.submit(run_id, previous.revision + 1, &previous.target, &plan)?
         }
+    };
+    confirm(&confirmation);
+    Ok(())
+}
+
+// The write has already committed. Only repeat the non-private summary on stderr.
+fn confirm(summary: &str) {
+    let mut output = io::stdout().lock();
+    if writeln!(output, "{summary}")
+        .and_then(|()| output.flush())
+        .is_err()
+    {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Changes saved. Could not write to stdout. Check status before retrying.\n{summary}"
+        );
     }
 }
 
-fn prompt(message: &str) -> Result<String> {
-    print!("{message}");
-    io::stdout()
-        .flush()
+fn show_status(summaries: &[String]) -> Result<()> {
+    let mut output = io::stdout().lock();
+    let result = summaries
+        .iter()
+        .try_for_each(|line| writeln!(output, "{line}"))
+        .and_then(|()| output.flush());
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.context("Cannot display run status."),
+    }
+}
+
+fn prompt(input: &mut impl BufRead, output: &mut impl Write, message: &str) -> Result<String> {
+    write!(output, "{message}")
+        .and_then(|()| output.flush())
         .context("Cannot display the review prompt.")?;
     let mut response = String::new();
-    let count = io::stdin()
+    let count = input
         .read_line(&mut response)
         .context("Cannot read the decision.")?;
     ensure!(
@@ -114,26 +143,34 @@ fn review(settings: &Settings, store: &Store, plan: Plan) -> Result<()> {
         "Review requires an interactive terminal for input and output."
     );
     let text = plan.text()?;
-    store.summary(plan.id, plan.revision, &plan.state);
-    println!(
-        "Repository {:?} at {:?}",
-        plan.target.repository, plan.target.path
-    );
-    println!("Base {}\nPlan SHA-256 {}", plan.target.base, plan.digest());
-    println!("\n--- Saved plan ---\n{text}\n--- End of plan ---\n");
+    let mut output = io::stdout().lock();
+    let summary = store.summary(plan.id, plan.revision, &plan.state);
+    writeln!(
+        output,
+        "{summary}\nRepository {:?} at {:?}\nBase {}\nPlan SHA-256 {}\n\n\
+         --- Saved plan ---\n{text}\n--- End of plan ---\n",
+        plan.target.repository,
+        plan.target.path,
+        plan.target.base,
+        plan.digest()
+    )
+    .context("Cannot display the saved plan.")?;
     if plan.state != "pending" {
         let time = plan.decided_at.context("Missing decision timestamp.")?;
-        println!("Decision recorded at {time} UTC.");
+        writeln!(output, "Decision recorded at {time} UTC.")
+            .context("Cannot display the decision.")?;
         if let Some(feedback) = plan.feedback {
-            println!("Feedback {feedback:?}");
+            writeln!(output, "Feedback {feedback:?}").context("Cannot display feedback.")?;
         }
-        return Ok(());
+        return output.flush().context("Cannot display the decision.");
     }
-    let decision = match prompt("Type approve, revise or stop > ")?.as_str() {
+    let mut input = io::stdin().lock();
+    let response = prompt(&mut input, &mut output, "Type approve, revise or stop > ")?;
+    let decision = match response.as_str() {
         "approve" => Decision::Approve,
         "stop" => Decision::Stop,
         "revise" => {
-            let feedback = prompt("What needs to change? ")?;
+            let feedback = prompt(&mut input, &mut output, "What needs to change? ")?;
             ensure!(
                 !feedback.trim().is_empty(),
                 "Revision feedback is required. No decision recorded."
@@ -142,6 +179,7 @@ fn review(settings: &Settings, store: &Store, plan: Plan) -> Result<()> {
         }
         _ => anyhow::bail!("No decision recorded."),
     };
+    drop(output);
     if !matches!(decision, Decision::Stop) {
         let current = Settings::load()?;
         ensure!(
@@ -150,5 +188,27 @@ fn review(settings: &Settings, store: &Store, plan: Plan) -> Result<()> {
         );
         current.verify_target(&plan.target)?;
     }
-    store.decide(&plan, decision)
+    let confirmation = store.decide(&plan, decision)?;
+    confirm(&confirmation);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_prompt_write_or_flush_leaves_the_response_unread() {
+        let mut input = &b"approve\n"[..];
+        let mut full: &mut [u8] = &mut [];
+        assert!(prompt(&mut input, &mut full, "Decision? ").is_err());
+        assert_eq!(input, b"approve\n");
+
+        // Buffer the prompt so the failure occurs only when it is flushed.
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let mut buffered = io::BufWriter::new(writer);
+        assert!(prompt(&mut input, &mut buffered, "Decision? ").is_err());
+        assert_eq!(input, b"approve\n");
+    }
 }

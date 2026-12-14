@@ -98,7 +98,7 @@ impl Store {
         Ok(Self { db, profile })
     }
 
-    pub fn submit(&self, id: Uuid, revision: i64, target: &Target, path: &Path) -> Result<()> {
+    pub fn submit(&self, id: Uuid, revision: i64, target: &Target, path: &Path) -> Result<String> {
         let mut bytes = Vec::new();
         private::open_plan(path)?
             .take(MAX_BYTES + 1)
@@ -122,8 +122,7 @@ impl Store {
                 ],
             )
             .context("Cannot save this revision. Check the current run status.")?;
-        self.summary(id, revision, "pending");
-        Ok(())
+        Ok(self.summary(id, revision, "pending"))
     }
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
@@ -145,7 +144,7 @@ impl Store {
             .context("Unknown run in this profile.")
     }
 
-    pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<()> {
+    pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<String> {
         let (state, feedback) = match decision {
             Decision::Approve => ("approved", None),
             Decision::Revise(message) => ("revision_requested", Some(message)),
@@ -173,18 +172,17 @@ impl Store {
             )
             .context("Cannot record the decision. Check status.")?;
         ensure!(changed == 1, "This review is stale. Check status.");
-        self.summary(plan.id, plan.revision, state);
-        Ok(())
+        Ok(self.summary(plan.id, plan.revision, state))
     }
 
-    pub fn summary(&self, id: Uuid, revision: i64, state: &str) {
-        println!(
+    pub fn summary(&self, id: Uuid, revision: i64, state: &str) -> String {
+        format!(
             "{id}  {}  revision {revision}  {state}",
             self.profile.name()
-        );
+        )
     }
 
-    pub fn status(&self, id: Option<Uuid>) -> Result<()> {
+    pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
         let summaries = self
             .db
@@ -206,21 +204,18 @@ impl Store {
                 },
             )
             .context("Cannot read run status.")?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .context("Invalid stored run.")?;
+            .map(|row| {
+                let (raw, revision, state) = row.context("Invalid stored run.")?;
+                let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
+                Ok(self.summary(id, revision, &state))
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         if summaries.is_empty() {
             ensure!(id.is_none(), "Unknown run in this profile.");
-            println!("No runs in {}.", self.profile.name());
+            return Ok(vec![format!("No runs in {}.", self.profile.name())]);
         }
-        for (raw, revision, state) in summaries {
-            self.summary(
-                Uuid::parse_str(&raw).context("Invalid stored run ID.")?,
-                revision,
-                &state,
-            );
-        }
-        Ok(())
+        Ok(summaries)
     }
 }
 

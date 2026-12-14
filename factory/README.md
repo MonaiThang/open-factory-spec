@@ -58,6 +58,12 @@ under the [private state directory](SETUP.md#3-prepare-private-settings).
 It contains plaintext plan revisions, paths, decisions and feedback.
 Keep the database and any SQLite side files on this machine.
 
+If `review` cannot display the plan or a prompt, it stops without recording
+a decision. Once the runner saves a change, it returns success even if
+the confirmation cannot reach standard output. It tries to send a warning
+and the summary to standard error. Check `status` before retrying, especially
+after `start`, which creates a new run each time.
+
 ## Build a standalone executable
 
 Run the release build from the repository root. The resulting executable
