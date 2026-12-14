@@ -1,7 +1,7 @@
 use std::env;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -36,6 +36,8 @@ fn git_command(root: &Path) -> Command {
             "-c",
             "core.fsmonitor=false",
             "-c",
+            "core.ignoreStat=false",
+            "-c",
             "submodule.recurse=false",
         ])
         .arg("-C")
@@ -57,25 +59,35 @@ fn wait_for_git(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
     }
 }
 
-fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
+fn run_git_with_reader<T: Send + 'static>(
+    command: &mut Command,
+    timeout: Duration,
+    read: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let mut child = command.spawn().context("Cannot run Git.")?;
-    // Drain the pipe during the timed wait, even for a misconfigured multi-URL origin.
+    // Drain the pipe during the timed wait, including for large indexes.
     let stdout = child.stdout.take().context("Cannot capture Git output.")?;
-    const MAX_OUTPUT: u64 = 65536;
-    let reader = std::thread::spawn(move || std::io::read_to_string(stdout.take(MAX_OUTPUT + 1)));
+    let reader = std::thread::spawn(move || read(stdout));
     ensure!(
         wait_for_git(&mut child, timeout)?.success(),
         "Cannot verify the Git checkout."
     );
-    let text = reader
+    reader
         .join()
         .map_err(|_| anyhow::anyhow!("Cannot read Git output."))?
-        .context("Git output must be UTF-8.")?;
-    ensure!(
-        text.len() <= MAX_OUTPUT as usize,
-        "Unexpectedly large Git output."
-    );
-    Ok(text)
+}
+
+fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
+    run_git_with_reader(command, timeout, |stdout| {
+        const MAX_OUTPUT: u64 = 65536;
+        let text = std::io::read_to_string(stdout.take(MAX_OUTPUT + 1))
+            .context("Git output must be UTF-8.")?;
+        ensure!(
+            text.len() <= MAX_OUTPUT as usize,
+            "Unexpectedly large Git output."
+        );
+        Ok(text)
+    })
 }
 
 pub fn git(root: &Path, args: &[&str]) -> Result<String> {
@@ -120,7 +132,10 @@ pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Resul
     run_git(
         worktree_command(Path::new(&target.path))?
             .stdin(input)
+            // Populate the linked checkout even when the source uses sparse rules.
             .args([
+                "-c",
+                "core.sparseCheckout=false",
                 "worktree",
                 "add",
                 "--quiet",
@@ -133,6 +148,23 @@ pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Resul
     )
     .context("Git could not prepare the worktree. Inspect the run directory before continuing.")?;
     Ok(())
+}
+
+// Disabling core.ignoreStat prevents new assume-unchanged bits, but does
+// not clear existing ones. Only an ordinary cached entry (H) is safe to
+// trust here. Read raw NUL-delimited records without retaining the listing.
+fn index_has_no_hidden_entries(mut entries: impl BufRead) -> Result<bool> {
+    let mut entry = Vec::new();
+    let mut visible = true;
+    while entries
+        .read_until(0, &mut entry)
+        .context("Cannot read the worktree index.")?
+        != 0
+    {
+        visible &= matches!(entry.as_slice(), [b'H', b' ', _, .., 0]);
+        entry.clear();
+    }
+    Ok(visible)
 }
 
 pub fn check_clean(path: &Path) -> Result<()> {
@@ -149,6 +181,15 @@ pub fn check_clean(path: &Path) -> Result<()> {
     ensure!(
         status.is_empty(),
         "The worktree has local changes. Inspect it before continuing."
+    );
+    let visible = run_git_with_reader(
+        git_command(path).args(["ls-files", "--cached", "-v", "-z"]),
+        Duration::from_secs(60),
+        |stdout| index_has_no_hidden_entries(BufReader::new(stdout)),
+    )?;
+    ensure!(
+        visible,
+        "Git may hide local changes. Inspect the worktree index for assume-unchanged or skip-worktree entries."
     );
     Ok(())
 }
@@ -235,6 +276,23 @@ pub fn inspect(path: &Path, registered: &str) -> Result<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_entire_index_listing_as_raw_nul_terminated_records() {
+        let mut listing = b"H file\nS name\xff\0".repeat(8192);
+        assert!(index_has_no_hidden_entries(listing.as_slice()).unwrap());
+        let end = listing.len();
+        for record in [
+            b"h file\0".as_slice(),
+            b"S file\0",
+            b"s file\0",
+            b"H truncated",
+        ] {
+            listing.truncate(end);
+            listing.extend_from_slice(record);
+            assert!(!index_has_no_hidden_entries(listing.as_slice()).unwrap());
+        }
+    }
 
     #[test]
     fn normalises_cloud_forge_urls_without_retaining_user_info() {

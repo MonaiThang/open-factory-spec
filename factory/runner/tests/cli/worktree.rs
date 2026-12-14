@@ -77,6 +77,144 @@ fn prepare_rejects_ignored_files_in_an_unused_worktree() {
     assert_eq!(fs::read_to_string(path).unwrap(), "local settings");
 }
 
+fn tracked_checkout() -> (Fixture, Repo) {
+    let (fixture, repo) = registered_checkout();
+    fs::write(repo.path.join("notes.txt"), "original").unwrap();
+    fixture.git(&repo.path, &["add", "notes.txt"]);
+    fixture.commit(&repo.path, "tracked file");
+    (fixture, repo)
+}
+
+#[test]
+fn configured_ignore_stat_cannot_hide_edits_in_a_new_worktree() {
+    let (fixture, repo) = tracked_checkout();
+    fixture.git(&repo.path, &["config", "core.ignoreStat", "true"]);
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+
+    fs::write(tree.join("notes.txt"), "edited after preparation").unwrap();
+    for command in ["resume", "prepare", "simulate"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            !result.status.success(),
+            "{command}: {}",
+            text(&result.stdout)
+        );
+        assert!(text(&result.stderr).contains("local changes"));
+    }
+    assert_eq!(
+        fixture.git_output(&repo.path, &["config", "core.ignoreStat"]),
+        "true"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path.join("notes.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "edited after preparation"
+    );
+}
+
+#[test]
+fn preparing_from_a_sparse_checkout_leaves_the_source_sparse() {
+    let (fixture, repo) = tracked_checkout();
+    fs::write(repo.path.join("omitted.txt"), "committed").unwrap();
+    fixture.git(&repo.path, &["add", "omitted.txt"]);
+    fixture.commit(&repo.path, "file outside sparse checkout");
+    fixture.git(&repo.path, &["config", "core.sparseCheckout", "true"]);
+    fs::write(repo.path.join(".git/info/sparse-checkout"), "/notes.txt\n").unwrap();
+    fixture.git(&repo.path, &["read-tree", "-mu", "HEAD"]);
+    assert!(!repo.path.join("omitted.txt").exists());
+
+    let id = fixture.approved_workflow(&repo);
+    let result = fixture.cli(["prepare", &id]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let tree = fixture.worktree(&repo, &id);
+    assert_eq!(
+        fs::read_to_string(tree.join("omitted.txt")).unwrap(),
+        "committed"
+    );
+    assert!(!repo.path.join("omitted.txt").exists());
+    assert_eq!(
+        fixture.git_output(&repo.path, &["config", "core.sparseCheckout"]),
+        "true"
+    );
+}
+
+#[test]
+fn existing_index_flags_cannot_hide_edits_or_be_cleared_by_verification() {
+    let (fixture, repo) = tracked_checkout();
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let id = fixture.approved_workflow(&repo);
+        let tree = fixture.worktree(&repo, &id);
+        assert!(fixture.cli(["prepare", &id]).status.success());
+        fixture.git(&tree, &["update-index", flag, "notes.txt"]);
+        fs::write(tree.join("notes.txt"), "hidden edit").unwrap();
+        assert!(
+            fixture
+                .git_output(&tree, &["status", "--porcelain"])
+                .is_empty()
+        );
+        let index = tree.join(fixture.git_output(&tree, &["rev-parse", "--git-path", "index"]));
+        let before = fs::read(&index).unwrap();
+
+        for command in ["prepare", "resume", "simulate"] {
+            let result = fixture.cli([command, &id]);
+            assert!(
+                !result.status.success(),
+                "{flag} {command}: {}",
+                text(&result.stdout)
+            );
+            let error = text(&result.stderr);
+            assert!(
+                error.contains("assume-unchanged or skip-worktree"),
+                "{error}"
+            );
+            assert!(!error.contains("notes.txt"));
+            assert!(!error.contains(fixture.home.to_str().unwrap()));
+        }
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(tree.join("notes.txt")).unwrap(),
+            "hidden edit"
+        );
+    }
+    let attempts: i64 = fixture
+        .enterprise_db()
+        .query_row("SELECT count(*) FROM simulation_dispatches", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hidden_edit_during_change_review_blocks_approval() {
+    let (fixture, repo) = tracked_checkout();
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    assert!(fixture.cli(["prepare", &id]).status.success());
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    fixture.git(&tree, &["update-index", "--assume-unchanged", "notes.txt"]);
+    fs::write(tree.join("notes.txt"), "edited during review").unwrap();
+    review.send(b"approve\n");
+    assert!(!review.wait().success(), "{}", text(&review.output));
+    let pending: bool = fixture
+        .enterprise_db()
+        .query_row(
+            "SELECT state='pending' AND decided_at IS NULL FROM change_reviews WHERE run_id=?",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(pending);
+}
+
 #[test]
 fn prepare_rejects_an_incomplete_index_even_for_an_empty_commit() {
     let (fixture, repo) = registered_checkout();

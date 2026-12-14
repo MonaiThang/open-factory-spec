@@ -127,6 +127,15 @@ checkout stay there. The runner disables Git hooks and overrides configured
 content filters for preparation and status checks. Git LFS files remain
 pointers and submodules are not populated.
 
+The runner requests a full linked checkout even when the source uses
+sparse checkout. Allow disk space for all tracked files. It overrides
+`core.ignoreStat` for its Git commands and leaves your Git settings intact.
+If the linked index already has `assume-unchanged` or `skip-worktree`
+entries, the runner blocks readiness because Git can hide edits. Inspect
+the flags privately with `git ls-files -v` in the linked worktree.
+Lowercase tags indicate `assume-unchanged`. The tags `S` and `s` indicate
+`skip-worktree`. The runner never clears these flags.
+
 After an interruption, run `resume` to check progress. Retry `prepare`
 with the same ID to finish an incomplete preparation. Both commands
 check the saved registration, detached commit and Git index. Local changes
