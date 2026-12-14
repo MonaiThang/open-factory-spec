@@ -7,7 +7,7 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 > `factory/SETUP.md` on `feature/monai-personal-factory`.
 > Use the supplied Git bundle if the required commits are unpublished.
 > Ask me for missing checkout paths and tool approvals. Preserve existing
-> settings. Run both test suites, initialise and verify each requested
+> settings. Run all Cargo tests, initialise and verify each requested
 > profile, and leave my chosen default selected.
 > Report what you verified and what still needs attention. Keep private
 > details out of Git and the report.
@@ -497,20 +497,18 @@ approval before installing tools or fetching dependencies.
 | Linux and WSL | Check `cc --version`. Install `build-essential` on Debian or Ubuntu, or `gcc` on Fedora. |
 | Native Windows | Use the MSVC Rust toolchain and Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK. |
 
-Check `uv --version` for the separate Warp definition tests. The first
-[uv](https://docs.astral.sh/uv/getting-started/installation/) run may
-download Python 3.11 or later and the test dependencies.
-With populated caches, use `uv run --offline --script` for the definition
-test and add `--offline` to the Cargo command.
+Run the definition and runner tests together from the repository root.
+Cargo may download dependencies on the first run. Once the dependencies
+are cached, add `--offline` to the Cargo command. The definition tests
+read Warp's JSON schemas directly from this checkout.
 
 ```sh
-uv run --script factory/tests/test_definition.py
 cargo test --locked --manifest-path factory/runner/Cargo.toml
 git status --short --branch
 git ls-files --error-unmatch factory/SETUP.md factory/runner/Cargo.toml factory/runner/Cargo.lock
 ```
 
-Expect passing results from both suites, a clean working tree and the tracked paths.
+Expect all tests to pass, a clean working tree and the tracked paths.
 The tests check Warp schema compatibility, profile routes and local plan
 review with disposable repositories. They do not check private settings
 or sign-ins. Report skipped tests. If a suite fails or cannot run,

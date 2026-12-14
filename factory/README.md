@@ -83,8 +83,8 @@ after `start`, which creates a new run each time.
 ## Build a standalone executable
 
 Run the release build from the repository root. The resulting executable
-needs Git and your private settings. It runs without Cargo, Python or a
-separate SQLite installation.
+needs Git and your private settings. It runs without Cargo or a separate
+SQLite installation.
 
 ```sh
 cargo build --locked --release --manifest-path factory/runner/Cargo.toml
@@ -172,18 +172,21 @@ must understand the `local-cli` harness and `x-local` extension. The empty
 `model` delegates selection to that runner. An unresolved profile must
 stop the run. Warp's schemas leave the extension contents to the consumer.
 
-From the repository root, run the definition tests with
-[uv](https://docs.astral.sh/uv/) and the runner tests with Cargo.
+From the repository root, run all tests with Cargo.
 
 ```sh
-uv run --script factory/tests/test_definition.py
 cargo test --locked --manifest-path factory/runner/Cargo.toml
 ```
 
-The tests read the [upstream schemas](../schemas/) from this checkout,
-check the worker and stage references, and verify the approval paths and
-profile restrictions. Runner tests use temporary homes and local Git
-repositories. Neither suite needs private configuration or CLI sign-ins.
+To run only the [definition tests](runner/tests/definition/), append
+`--test definition`. They validate the factory and workers against the
+[upstream schemas](../schemas/) in this checkout and check stage references,
+approval paths and profile restrictions. The runner tests use temporary
+homes and local Git repositories. Neither suite needs private configuration
+or CLI sign-ins.
+
+For formatting and lint checks, run `cargo fmt --check` and
+`cargo clippy --locked --all-targets -- -D warnings` from `factory/runner/`.
 
 To sync a clean personal branch with Warp, confirm the remotes in
 [setup](SETUP.md#verify-the-warp-remote). Run the checks before and after
@@ -191,11 +194,9 @@ the rebase. Stop on conflicts and review any upstream schema changes.
 
 ```sh
 git switch feature/monai-personal-factory
-uv run --script factory/tests/test_definition.py
 cargo test --locked --manifest-path factory/runner/Cargo.toml
 git fetch --no-tags upstream main
 git rebase upstream/main
-uv run --script factory/tests/test_definition.py
 cargo test --locked --manifest-path factory/runner/Cargo.toml
 git diff --stat upstream/main...HEAD
 ```
