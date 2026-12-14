@@ -74,6 +74,248 @@ fn successful_change_review_shows_evidence_and_records_approval() {
 }
 
 #[cfg(unix)]
+fn historical_review(fixture: &Fixture, id: &str) -> String {
+    let mut history = Terminal::spawn(fixture, &["review-change", id]);
+    assert!(history.wait().success(), "{}", text(&history.output));
+    let output = text(&history.output);
+    assert!(output.contains("read-only"), "{output}");
+    assert!(!output.contains("stop > "));
+    assert!(!output.contains("Use revise"));
+    output
+}
+
+#[cfg(unix)]
+fn assert_history_blocked(fixture: &Fixture, id: &str) {
+    let mut history = Terminal::spawn(fixture, &["review-change", id]);
+    assert!(!history.wait().success());
+    assert_no_saved_review_content(fixture, &text(&history.output));
+    let resume = fixture.cli(["resume", id]);
+    assert!(!resume.status.success());
+    assert_no_saved_review_content(fixture, &text(&resume.stdout));
+    assert_no_saved_review_content(fixture, &text(&resume.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn approved_change_remains_readable_after_source_head_advances() {
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
+    let base = fixture.git_output(&repo.path, &["rev-parse", "HEAD"]);
+    assert!(simulate(&fixture, &id).status.success());
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    let prompt = text(&review.output);
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+    fixture.commit(&repo.path, "advance the source checkout");
+    let head = fixture.git_output(&repo.path, &["rev-parse", "HEAD"]);
+    let edit = repo.path.join("notes.txt");
+    fs::write(&edit, "staged").unwrap();
+    fixture.git(&repo.path, &["add", "notes.txt"]);
+    fs::write(&edit, "unsaved").unwrap();
+    let db = fixture.enterprise_db();
+    let version = || {
+        db.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    let output = historical_review(&fixture, &id);
+    assert!(output.contains("Simulated change approved"));
+    assert!(output.contains(&format!("Base {base}")));
+    assert!(output.contains("private workflow proposal"));
+    assert!(output.contains("factory-simulation.txt"));
+    for prefix in [
+        "Review SHA-256",
+        "Evidence SHA-256",
+        "Fresh simulated sessions",
+    ] {
+        let line = prompt
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap();
+        assert!(output.contains(line), "{line}");
+    }
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    let summary = text(&resumed.stdout);
+    assert!(summary.contains("read-only"));
+    assert!(summary.contains("Simulated change approved"));
+    assert_no_saved_review_content(&fixture, &summary);
+
+    let redirected = fixture.cli(["review-change", &id]);
+    assert!(!redirected.status.success());
+    assert_no_saved_review_content(&fixture, &text(&redirected.stdout));
+    assert_no_saved_review_content(&fixture, &text(&redirected.stderr));
+    let mut retry = Terminal::spawn(&fixture, &["review-change", &id, "--outcomes", "success"]);
+    assert!(!retry.wait().success());
+    assert_no_saved_review_content(&fixture, &text(&retry.output));
+    for command in ["prepare", "simulate"] {
+        assert!(!fixture.cli([command, &id]).status.success());
+    }
+    assert_eq!(version(), before);
+    assert_eq!(fixture.git_output(&repo.path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        fixture.git_output(&repo.path, &["show", ":notes.txt"]),
+        "staged"
+    );
+    assert_eq!(fs::read_to_string(edit).unwrap(), "unsaved");
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_change_requests_show_feedback_without_accepting_decisions() {
+    for stopped in [false, true] {
+        let (fixture, repo, id) = super::simulation::prepared_workflow();
+        assert!(simulate(&fixture, &id).status.success());
+        let mut review = Terminal::open(&fixture, "review-change", &id);
+        review.send(b"revise\nPlease clarify the generated change.\n");
+        assert!(review.wait().success());
+        let mut request = Terminal::open(&fixture, "review-change", &id);
+        if stopped {
+            request.send(b"stop\n");
+            assert!(request.wait().success());
+        }
+        fixture.commit(&repo.path, "new work");
+        if !stopped {
+            request.send(b"stop\n");
+            assert!(!request.wait().success());
+        }
+        let state = if stopped {
+            "change stopped"
+        } else {
+            "change revision_requested"
+        };
+        let output = historical_review(&fixture, &id);
+        assert!(output.contains(state));
+        assert!(output.contains("Please clarify the generated change."));
+        assert_eq!(output.contains("Run stopped at"), stopped);
+        let resumed = fixture.cli(["resume", &id]);
+        assert!(resumed.status.success());
+        assert!(text(&resumed.stdout).contains(state));
+        assert_no_saved_review_content(&fixture, &text(&resumed.stdout));
+        let replacement = fixture
+            .command()
+            .args(["revise", &id, "--plan"])
+            .arg(fixture.home.join("plan.md"))
+            .output()
+            .unwrap();
+        assert!(!replacement.status.success());
+        assert_change_state(&fixture, &id, state);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_source_cannot_start_or_finish_a_review() {
+    let (fixture, repo, pending) = super::simulation::prepared_workflow();
+    assert!(simulate(&fixture, &pending).status.success());
+    let mut prompt = Terminal::open(&fixture, "review-change", &pending);
+    let unreviewed = fixture.approved_workflow(&repo);
+    assert!(fixture.cli(["prepare", &unreviewed]).status.success());
+    assert!(simulate(&fixture, &unreviewed).status.success());
+    let paused = fixture.approved_workflow(&repo);
+    assert!(fixture.cli(["prepare", &paused]).status.success());
+    assert!(fixture.cli(["simulate", &paused]).status.success());
+    drop(Terminal::open_args(
+        &fixture,
+        &["review-change", &paused, "--outcomes", "denied"],
+    ));
+    fixture.commit(&repo.path, "new work");
+    prompt.send(b"approve\n");
+    assert!(!prompt.wait().success());
+    for id in [&pending, &unreviewed, &paused] {
+        assert_history_blocked(&fixture, id);
+    }
+    assert_change_state(&fixture, &pending, "change pending");
+    assert_change_state(&fixture, &paused, "change paused");
+    let count: i64 = fixture
+        .enterprise_db()
+        .query_row(
+            "SELECT count(*) FROM change_reviews WHERE run_id=?",
+            [&unreviewed],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_implementation_requires_an_explicit_stop() {
+    let (fixture, repo, stopped) = super::simulation::prepared_workflow();
+    let paused = fixture.approved_workflow(&repo);
+    assert!(fixture.cli(["prepare", &paused]).status.success());
+    for id in [&paused, &stopped] {
+        assert!(
+            !fixture
+                .cli(["simulate", id, "--outcomes", "partial"])
+                .status
+                .success()
+        );
+    }
+    let mut review = Terminal::open(&fixture, "review-change", &stopped);
+    review.send(b"stop\n");
+    assert!(review.wait().success());
+    fixture.commit(&repo.path, "new work");
+    assert_history_blocked(&fixture, &paused);
+    let output = historical_review(&fixture, &stopped);
+    assert!(output.contains("codex partial"));
+    assert!(output.contains("implementation stopped"));
+    assert!(!output.contains("Simulated reviewer"));
+    let resumed = fixture.cli(["resume", &stopped]);
+    assert!(resumed.status.success());
+    assert!(text(&resumed.stdout).contains("implementation stopped"));
+    assert_no_saved_review_content(&fixture, &text(&resumed.stdout));
+}
+
+#[cfg(unix)]
+#[test]
+fn historical_replay_still_checks_registration_worktree_and_evidence() {
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
+    assert!(simulate(&fixture, &id).status.success());
+    let mut review = Terminal::open(&fixture, "review-change", &id);
+    review.send(b"stop\n");
+    assert!(review.wait().success());
+    fixture.commit(&repo.path, "new work");
+    fixture.set_profile("experiment");
+    fixture.init();
+    assert_history_blocked(&fixture, &id);
+    fixture.set_profile("enterprise");
+    fixture.set_repositories(&[], &[]);
+    assert_history_blocked(&fixture, &id);
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.git(
+        &repo.path,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/other.git",
+        ],
+    );
+    assert_history_blocked(&fixture, &id);
+    fixture.git(&repo.path, &["remote", "set-url", "origin", &repo.origin()]);
+    let edit = fixture.worktree(&repo, &id).join("notes.txt");
+    fs::write(&edit, "preserve").unwrap();
+    assert_history_blocked(&fixture, &id);
+    fs::rename(edit, fixture.home.join("saved-notes")).unwrap();
+    let db = fixture.enterprise_db();
+    for (table, column) in [
+        ("plans", "digest"),
+        ("simulation_dispatches", "attempts_sha256"),
+        ("simulations", "evidence_sha256"),
+        ("change_reviews", "review_sha256"),
+    ] {
+        let original: String = db
+            .query_row(&format!("SELECT {column} FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        let update = format!("UPDATE {table} SET {column}=?");
+        db.execute(&update, ["invalid"]).unwrap();
+        assert_history_blocked(&fixture, &id);
+        db.execute(&update, [original]).unwrap();
+    }
+    assert!(historical_review(&fixture, &id).contains("change stopped"));
+}
+
+#[cfg(unix)]
 #[test]
 fn failed_check_cannot_be_approved_and_can_be_stopped() {
     let (fixture, repo) = registered_checkout();

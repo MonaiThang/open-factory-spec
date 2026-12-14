@@ -166,6 +166,10 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
         "pending" | "revision_requested" => return review(settings, store, plan),
         "approved" => match worktree::checkpoint(settings, store, &plan)? {
             worktree::Checkpoint::Paused(reason) => reason.to_owned(),
+            worktree::Checkpoint::Historical(tree) => {
+                let report = store.recorded_decision(&plan, &tree)?;
+                format!("{}\n{}", change_review::HISTORY_NOTICE, report.summary())
+            }
             worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
                 Some(result) => result.summary(),
                 None => {

@@ -11,7 +11,11 @@ use crate::failover::{Dispatch, Outcome};
 use crate::settings::Settings;
 use crate::simulation::{self, Report, Simulation};
 use crate::store::{Decision, Plan, Store, display_text};
+use crate::worktree::{self, Checkpoint};
 use crate::{ask_decision, confirm, prompt};
+
+pub const HISTORY_NOTICE: &str =
+    "Historical decision (read-only). The source HEAD differs from the approved base.";
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -114,7 +118,12 @@ pub struct SavedReview {
     pub stopped_at: Option<String>,
 }
 
-fn show(output: &mut impl Write, plan: &Plan, report: &Report, saved: &SavedReview) -> Result<()> {
+fn show_review(
+    output: &mut impl Write,
+    plan: &Plan,
+    report: &Report,
+    saved: &SavedReview,
+) -> Result<()> {
     let check = report.check.as_ref().context("Missing patch check.")?;
     let evidence = report
         .evidence
@@ -161,10 +170,8 @@ fn show(output: &mut impl Write, plan: &Plan, report: &Report, saved: &SavedRevi
         .context("Cannot display change feedback.")?;
         if let Some(stopped) = &saved.stopped_at {
             writeln!(output, "Run stopped at {} UTC.", stopped.escape_debug())
-        } else {
-            writeln!(output, "Use revise to submit a replacement plan.")
+                .context("Cannot display the revision request.")?;
         }
-        .context("Cannot display the revision request.")?;
     }
     output
         .flush()
@@ -179,21 +186,29 @@ fn ask_to_stop(output: &mut impl Write, message: &str) -> Result<Option<Decision
     }
 }
 
-fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
-    let mut output = io::stdout().lock();
+fn show_report(output: &mut impl Write, plan: &Plan, report: &Report) -> Result<()> {
     if let Some(pause) = &report.pause {
         let summary = if pause.stopped {
             report.summary()
         } else {
             report.attempt_summary()
         };
-        writeln!(
+        return writeln!(
             output,
             "Simulated implementation for {} revision {}\n{summary}",
             plan.id, plan.revision
         )
         .and_then(|()| output.flush())
-        .context("Cannot display the implementation attempts.")?;
+        .context("Cannot display the implementation attempts.");
+    }
+    let saved = report.change.as_ref().context("Missing change review.")?;
+    show_review(output, plan, report, saved)
+}
+
+fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
+    let mut output = io::stdout().lock();
+    show_report(&mut output, plan, report)?;
+    if let Some(pause) = &report.pause {
         if pause.stopped {
             return Ok(None);
         }
@@ -204,7 +219,6 @@ fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
     }
 
     let saved = report.change.as_ref().context("Missing change review.")?;
-    show(&mut output, plan, report, saved)?;
     match saved.state.as_str() {
         "pending" => ask_decision(
             &mut io::stdin().lock(),
@@ -218,7 +232,8 @@ fn review_decision(plan: &Plan, report: &Report) -> Result<Option<Decision>> {
         ),
         "revision_requested" => ask_to_stop(
             &mut output,
-            "Press Enter to keep the request open or type stop > ",
+            "Use revise to submit a replacement plan.\n\
+             Press Enter to keep the request open or type stop > ",
         ),
         _ => Ok(None),
     }
@@ -234,7 +249,18 @@ pub fn run(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "Change review requires an interactive terminal for input and output."
     );
-    let tree = simulation::prepared(settings, store, plan)?;
+    let checkpoint = worktree::checkpoint(settings, store, plan)?;
+    if let Checkpoint::Historical(tree) = checkpoint {
+        ensure!(
+            outcomes.is_empty(),
+            "Omit reviewer outcomes to read a historical decision."
+        );
+        let report = store.recorded_decision(plan, &tree)?;
+        let mut output = io::stdout().lock();
+        writeln!(output, "{HISTORY_NOTICE}").context("Cannot display the historical decision.")?;
+        return show_report(&mut output, plan, &report);
+    }
+    let tree = checkpoint.require_ready()?;
     let report = store.open_change(plan, &tree, outcomes)?;
     let Some(decision) = review_decision(plan, &report)? else {
         return Ok(());

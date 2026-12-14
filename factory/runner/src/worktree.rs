@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::checkout::{self, git};
 use crate::private;
-use crate::settings::Settings;
+use crate::settings::{BASE_CHANGED, Settings};
 use crate::store::{Plan, Store, WorktreeState};
 
 fn destination(plan: &Plan) -> Result<PathBuf> {
@@ -167,7 +167,8 @@ fn verify_ready(plan: &Plan, saved: Prepared) -> Result<Prepared> {
 }
 
 pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {
-    plan.verify_approval(settings)?;
+    plan.verify_saved_approval()?;
+    settings.verify_target(&plan.target)?;
     let initial = destination(plan)?;
     let parent = initial.parent().unwrap();
     match store.worktree(plan, &initial)? {
@@ -232,11 +233,30 @@ impl Prepared {
 pub enum Checkpoint {
     Paused(&'static str),
     Ready(Prepared),
+    Historical(Prepared),
+}
+
+impl Checkpoint {
+    pub fn require_ready(self) -> Result<Prepared> {
+        match self {
+            Self::Ready(tree) => Ok(tree),
+            Self::Paused(reason) => anyhow::bail!("{reason}"),
+            Self::Historical(_) => anyhow::bail!(BASE_CHANGED),
+        }
+    }
 }
 
 pub fn checkpoint(settings: &Settings, store: &Store, plan: &Plan) -> Result<Checkpoint> {
-    plan.verify_approval(settings)?;
-    match store.worktree(plan, &destination(plan)?)? {
+    plan.verify_saved_approval()?;
+    let current = settings.source_base_matches(&plan.target)?;
+    let saved = store.worktree(plan, &destination(plan)?)?;
+    if !current {
+        let WorktreeState::Ready(tree) = saved else {
+            anyhow::bail!(BASE_CHANGED);
+        };
+        return Ok(Checkpoint::Historical(verify_ready(plan, tree)?));
+    }
+    match saved {
         WorktreeState::Unprepared => Ok(Checkpoint::Paused(
             "Paused before worktree preparation. Run prepare with this run ID.",
         )),

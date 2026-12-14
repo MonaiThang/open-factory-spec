@@ -271,6 +271,19 @@ read a recorded decision. The same reviewer sessions and findings are
 reused. No decision applies a patch, calls a live agent, publishes changes
 or approves a real implementation.
 
+### Read a decision after the source checkout moves to another commit
+
+Run `review-change RUN-ID` without `--outcomes` in a private terminal to
+read the latest revision's saved approval, revision request or stop. This
+also covers an implementation stopped before it produced a patch. Use
+`resume RUN-ID` for a summary without the plan, patch or feedback.
+
+Both commands label the result as read-only. The registered checkout and
+origin must still match. The linked worktree must be clean and detached at
+the approved base, and the saved evidence must pass verification. A pending
+review or a pause alone has no decision to reopen. Start a new run to work
+from the new commit.
+
 ## Build a standalone executable
 
 Run the release build from the repository root. The resulting executable

@@ -80,14 +80,14 @@ pub fn display_text(bytes: &[u8]) -> Result<String> {
 }
 
 impl Plan {
-    pub fn verify_approval(&self, settings: &Settings) -> Result<()> {
+    pub fn verify_saved_approval(&self) -> Result<()> {
         ensure!(
             self.workflow && self.state == "approved",
             "An approved workflow plan is required."
         );
         self.text()?;
         ensure!(self.decided_at.is_some(), "Missing decision timestamp.");
-        settings.verify_target(&self.target)
+        Ok(())
     }
 
     pub fn text(&self) -> Result<String> {

@@ -9,6 +9,7 @@ use crate::checkout::{self, Target};
 use crate::private;
 
 const DUPLICATE_REGISTRATION: &str = "Register each repository and path once across profiles.";
+pub const BASE_CHANGED: &str = "The source base changed. Start a new run.";
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -107,14 +108,12 @@ fn path_key(path: &Path) -> PathBuf {
 }
 
 // Python saved ordinary UNC paths. Rust returns the verbatim UNC prefix.
-// Resolving both paths would also accept a moved checkout behind a symlink.
+// Compare checkout identity here and check the commit separately, as for local paths.
 fn matches_legacy_unc(current: &Target, saved: &Target) -> bool {
     let Some(unc) = current.path.strip_prefix(r"\\?\UNC\") else {
         return false;
     };
-    saved.path.strip_prefix(r"\\") == Some(unc)
-        && current.repository == saved.repository
-        && current.base == saved.base
+    saved.path.strip_prefix(r"\\") == Some(unc) && current.repository == saved.repository
 }
 
 impl Settings {
@@ -200,12 +199,20 @@ impl Settings {
         checkout::inspect(&path, identity)
     }
 
-    pub fn verify_target(&self, saved: &Target) -> Result<()> {
+    // A different HEAD can still identify the same checkout for read-only replay.
+    // A changed path, registration or origin must never qualify for that exception.
+    pub fn source_base_matches(&self, saved: &Target) -> Result<bool> {
         let current = self.target(Path::new(&saved.path))?;
         ensure!(
-            current == *saved || (cfg!(windows) && matches_legacy_unc(&current, saved)),
-            "The checkout, origin or base changed. Start a new run."
+            (current.path == saved.path && current.repository == saved.repository)
+                || (cfg!(windows) && matches_legacy_unc(&current, saved)),
+            "The checkout or origin changed. Start a new run."
         );
+        Ok(current.base == saved.base)
+    }
+
+    pub fn verify_target(&self, saved: &Target) -> Result<()> {
+        ensure!(self.source_base_matches(saved)?, BASE_CHANGED);
         Ok(())
     }
 }
@@ -215,7 +222,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_unc_targets_allow_only_the_prefix_to_change() {
+    fn legacy_unc_checkout_identity_is_independent_of_head() {
         let target = |path: &str| Target {
             path: path.into(),
             repository: "github/acme/demo".into(),
@@ -238,7 +245,7 @@ mod tests {
         assert!(!matches_legacy_unc(&current, &saved));
         current.repository = saved.repository.clone();
         current.base = "b".repeat(40);
-        assert!(!matches_legacy_unc(&current, &saved));
+        assert!(matches_legacy_unc(&current, &saved));
     }
 
     #[cfg(windows)]

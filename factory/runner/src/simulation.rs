@@ -1,6 +1,6 @@
 //! A local rehearsal. Neither plan text nor worker output supplies commands.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 
 use crate::change_review::SavedReview;
@@ -8,7 +8,7 @@ use crate::checkout;
 use crate::failover::{Contributors, Dispatch, Outcome};
 use crate::settings::Settings;
 use crate::store::{Plan, Store};
-use crate::worktree::{self, Checkpoint, Prepared};
+use crate::worktree::{self, Prepared};
 
 pub const CHECK: &str = "git apply --check --index";
 
@@ -139,10 +139,7 @@ impl Report {
 }
 
 pub fn prepared(settings: &Settings, store: &Store, plan: &Plan) -> Result<Prepared> {
-    match worktree::checkpoint(settings, store, plan)? {
-        Checkpoint::Ready(tree) => Ok(tree),
-        Checkpoint::Paused(reason) => bail!("{reason}"),
-    }
+    worktree::checkpoint(settings, store, plan)?.require_ready()
 }
 
 pub fn run(

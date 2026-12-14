@@ -120,7 +120,7 @@ pub(super) fn load(
     }))
 }
 
-// Call inside an immediate transaction after verifying Git outside the lock.
+// Verify Git first. Use a single snapshot for replay or an immediate transaction for writes.
 pub(super) fn current(
     db: &Connection,
     profile: Profile,
@@ -159,6 +159,26 @@ pub(super) fn current(
 }
 
 impl Store {
+    pub fn recorded_decision(&self, plan: &Plan, tree: &Prepared) -> Result<Report> {
+        let snapshot = self
+            .db
+            .unchecked_transaction()
+            .context("Cannot read the saved decision.")?;
+        let report = current(&snapshot, self.profile, plan, tree)
+            .context("The source base changed. Cannot verify a recorded decision.")?;
+        ensure!(
+            report.change.as_ref().is_some_and(|review| {
+                review.decided_at.is_some()
+                    && matches!(
+                        review.state.as_str(),
+                        "approved" | "stopped" | "revision_requested"
+                    )
+            }) || report.pause.as_ref().is_some_and(|pause| pause.stopped),
+            "The source base changed before a decision was recorded. Start a new run."
+        );
+        Ok(report)
+    }
+
     pub fn open_change(
         &mut self,
         plan: &Plan,
