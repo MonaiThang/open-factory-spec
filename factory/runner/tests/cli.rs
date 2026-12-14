@@ -1,3 +1,5 @@
+#[path = "cli/simulation.rs"]
+mod simulation;
 #[path = "cli/worktree.rs"]
 mod worktree;
 
@@ -248,8 +250,12 @@ impl Fixture {
     }
 
     fn start_workflow(&self, repo: &Repo) -> String {
+        self.start_workflow_with_plan(repo, "private workflow proposal")
+    }
+
+    fn start_workflow_with_plan(&self, repo: &Repo, contents: &str) -> String {
         let plan = self.home.join("plan.md");
-        self.write_private(&plan, "private workflow proposal");
+        self.write_private(&plan, contents);
         let output = self
             .command()
             .args(["start", "--workflow"])
@@ -270,6 +276,42 @@ impl Fixture {
             None => self.cli(["status"]),
         }
     }
+
+    fn enterprise_db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.state.join("enterprise/runs.sqlite3")).unwrap()
+    }
+
+    fn worktree(&self, repo: &Repo, id: &str) -> PathBuf {
+        repo.path
+            .parent()
+            .unwrap()
+            .join(".worktrees")
+            .join(id)
+            .join(repo.path.file_name().unwrap())
+    }
+
+    fn approved_workflow(&self, repo: &Repo) -> String {
+        self.approved_workflow_in(repo, "enterprise")
+    }
+
+    fn approved_workflow_in(&self, repo: &Repo, profile: &str) -> String {
+        let id = self.start_workflow(repo);
+        let db = rusqlite::Connection::open(self.state.join(profile).join("runs.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE plans SET state='approved', decided_at=CURRENT_TIMESTAMP WHERE run_id=?",
+            [&id],
+        )
+        .unwrap();
+        id
+    }
+}
+
+fn registered_checkout() -> (Fixture, Repo) {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    (fixture, repo)
 }
 
 fn text(bytes: &[u8]) -> String {

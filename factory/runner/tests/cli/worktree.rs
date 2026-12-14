@@ -1,39 +1,5 @@
 use super::*;
 
-fn registered_checkout() -> (Fixture, Repo) {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("checkout", "demo");
-    fixture.set_repositories(&[repo.config()], &[]);
-    fixture.init();
-    (fixture, repo)
-}
-
-impl Fixture {
-    fn enterprise_db(&self) -> rusqlite::Connection {
-        rusqlite::Connection::open(self.state.join("enterprise/runs.sqlite3")).unwrap()
-    }
-
-    fn worktree(&self, repo: &Repo, id: &str) -> PathBuf {
-        repo.path
-            .parent()
-            .unwrap()
-            .join(".worktrees")
-            .join(id)
-            .join(repo.path.file_name().unwrap())
-    }
-
-    fn approved_workflow(&self, repo: &Repo) -> String {
-        let id = self.start_workflow(repo);
-        let db = self.enterprise_db();
-        db.execute(
-            "UPDATE plans SET state='approved', decided_at=CURRENT_TIMESTAMP WHERE run_id=?",
-            [&id],
-        )
-        .unwrap();
-        id
-    }
-}
-
 #[test]
 fn prepare_requires_current_approval_before_creating_any_directories() {
     let (fixture, repo) = registered_checkout();

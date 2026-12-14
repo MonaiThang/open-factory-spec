@@ -13,6 +13,8 @@ use crate::checkout::Target;
 use crate::private;
 use crate::settings::{Profile, Settings};
 
+mod simulation;
+
 const MAX_BYTES: u64 = 64 * 1024;
 
 pub enum Decision {
@@ -102,6 +104,15 @@ impl Plan {
 pub struct Store {
     db: Connection,
     profile: Profile,
+}
+
+fn has_table(db: &Connection, table: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [table],
+        |row| row.get(0),
+    )
+    .context("Cannot check the private database schema.")
 }
 
 impl Store {
@@ -201,15 +212,7 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot open plan snapshot.")?;
-        let available: bool = snapshot
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-                 WHERE type='table' AND name='workflow_runs')",
-                [],
-                |row| row.get(0),
-            )
-            .context("Cannot check workflow storage.")?;
-        let column = if available {
+        let column = if has_table(&snapshot, "workflow_runs")? {
             "EXISTS(SELECT 1 FROM workflow_runs w WHERE w.run_id=p.run_id AND w.profile=p.profile)"
         } else {
             "0"
@@ -306,15 +309,7 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read worktree state.")?;
-        let available: bool = snapshot
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
-                 WHERE type='table' AND name='worktrees')",
-                [],
-                |row| row.get(0),
-            )
-            .context("Cannot check worktree storage.")?;
-        if !available {
+        if !has_table(&snapshot, "worktrees")? {
             return Ok(WorktreeState::Unprepared);
         }
         let record = snapshot

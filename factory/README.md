@@ -3,8 +3,8 @@
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal decisions in
 SQLite. It can prepare an isolated Git worktree for an approved,
-owner-supplied plan. It does not call agents, start triggers or spend
-model credits.
+owner-supplied plan and rehearse a change with a synthetic patch.
+It does not call agents, start triggers or spend model credits.
 
 ## Review a plan locally
 
@@ -102,7 +102,7 @@ the latest saved plan and decision, even if the original file has changed.
 | --- | --- |
 | `pending` | Reopens the saved plan for an interactive decision. |
 | `revision_requested` | Shows the feedback in a private terminal. Press Enter to keep the request open or type `stop`. Submit a replacement with `revise` as above. |
-| `approved` | Confirms the decision has a timestamp and checks the plan digest, registered checkout, origin and base commit. Reports whether the worktree is ready or suggests `prepare`. |
+| `approved` | Checks the decision timestamp, plan digest, registered checkout, origin and base commit. Reports worktree readiness and any saved simulation result. |
 | `stopped` | Reports the closed workflow. |
 
 `resume` is read-only for an approved workflow. It confirms a ready worktree
@@ -133,6 +133,33 @@ in the prepared worktree, including ignored files, block readiness.
 If the worktree has changed or gone missing, inspect it before continuing.
 The runner never cleans, resets or removes a worktree.
 
+## Simulate a change
+
+Both profiles support simulation. Keep the same profile and run ID you
+used for `prepare`.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- simulate RUN-ID
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- resume RUN-ID
+```
+
+The built-in simulator proposes adding `factory-simulation.txt` and runs
+`git apply --check --index` in the prepared worktree. Git checks whether
+the patch would apply without writing the file or changing the index.
+If that file already exists at the approved commit, the check fails and
+`simulate` exits with an error. The existing file stays untouched.
+
+The runner saves the synthetic patch, check, exit code and evidence digest
+together in the profile's private SQLite database. Both `resume` and a
+repeat `simulate` revalidate the workflow, worktree and evidence before
+reporting the saved result. If interrupted before the save, run `simulate`
+again. `resume` never starts a simulation.
+
+A pass means Git accepted the synthetic patch. The simulator never
+implements the plan, executes commands from it or runs project checks.
+The `approved` state in `status` still refers to the plan. Simulation
+cannot approve a change.
+
 ## Build a standalone executable
 
 Run the release build from the repository root. The resulting executable
@@ -146,8 +173,8 @@ cargo build --locked --release --manifest-path factory/runner/Cargo.toml
 With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
-Use the same executable with `init`, `start`, `review`, `revise`, `resume` and
-`prepare`.
+Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
+`prepare` and `simulate`.
 
 ## Planned agent workflow
 

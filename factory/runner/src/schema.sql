@@ -35,3 +35,22 @@ CREATE TABLE IF NOT EXISTS worktrees (
     git_dir TEXT,
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
+
+-- The simulated output and its one check are a single checkpoint.
+-- These records are never evidence for a real change approval.
+CREATE TABLE IF NOT EXISTS simulations (
+    run_id TEXT NOT NULL REFERENCES worktrees(run_id),
+    revision INTEGER NOT NULL,
+    profile TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    base TEXT NOT NULL,
+    git_dir TEXT NOT NULL,
+    patch TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    exit_code INTEGER NOT NULL CHECK (exit_code IN (0, 1)),
+    evidence_sha256 TEXT NOT NULL,
+    checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);

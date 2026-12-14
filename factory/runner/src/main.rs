@@ -3,6 +3,7 @@
 mod checkout;
 mod private;
 mod settings;
+mod simulation;
 mod store;
 mod worktree;
 
@@ -47,6 +48,8 @@ enum Command {
     Resume { run_id: Uuid },
     /// Prepare or verify a detached worktree for an approved workflow.
     Prepare { run_id: Uuid },
+    /// Check a simulated patch without applying it or calling an agent.
+    Simulate { run_id: Uuid },
     /// Submit a replacement after the owner requested a revision.
     Revise {
         run_id: Uuid,
@@ -98,6 +101,14 @@ fn run(command: Command) -> Result<()> {
                 plan.revision
             )
         }
+        Command::Simulate { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            let result = simulation::run(&settings, &mut store, &plan)?;
+            let summary = format!("{run_id}  revision {}  {}", plan.revision, result.summary());
+            ensure!(result.exit_code == 0, "{summary}");
+            summary
+        }
         Command::Review { run_id } | Command::Resume { run_id } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
@@ -128,13 +139,22 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     );
     let checkpoint = match plan.state.as_str() {
         "pending" | "revision_requested" => return review(settings, store, plan),
-        "approved" => worktree::checkpoint(settings, store, &plan)?,
-        "stopped" => "This workflow is closed.",
+        "approved" => match worktree::checkpoint(settings, store, &plan)? {
+            worktree::Checkpoint::Paused(reason) => reason.to_owned(),
+            worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
+                Some(result) => result.summary(),
+                None => {
+                    "Isolated worktree ready. Run simulate to rehearse a change. No agent has run."
+                        .to_owned()
+                }
+            },
+        },
+        "stopped" => "This workflow is closed.".to_owned(),
         _ => anyhow::bail!("Unknown workflow state."),
     };
     show_status(&[
         store.summary(plan.id, plan.revision, &plan.state, plan.workflow),
-        checkpoint.to_owned(),
+        checkpoint,
     ])
 }
 

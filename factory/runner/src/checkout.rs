@@ -1,7 +1,7 @@
 use std::env;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -46,20 +46,27 @@ fn git_command(root: &Path) -> Command {
     command
 }
 
-fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
-    let mut child = command.spawn().context("Cannot run Git.")?;
-    // Drain the pipe during the timed wait, even for a misconfigured multi-URL origin.
-    let stdout = child.stdout.take().context("Cannot capture Git output.")?;
-    const MAX_OUTPUT: u64 = 65536;
-    let reader = std::thread::spawn(move || std::io::read_to_string(stdout.take(MAX_OUTPUT + 1)));
+fn wait_for_git(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
     match child.wait_timeout(timeout) {
-        Ok(Some(status)) => ensure!(status.success(), "Cannot verify the Git checkout."),
+        Ok(Some(status)) => Ok(status),
         _ => {
             let _ = child.kill();
             let _ = child.wait();
             bail!("Git did not complete the checkout check.");
         }
     }
+}
+
+fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
+    let mut child = command.spawn().context("Cannot run Git.")?;
+    // Drain the pipe during the timed wait, even for a misconfigured multi-URL origin.
+    let stdout = child.stdout.take().context("Cannot capture Git output.")?;
+    const MAX_OUTPUT: u64 = 65536;
+    let reader = std::thread::spawn(move || std::io::read_to_string(stdout.take(MAX_OUTPUT + 1)));
+    ensure!(
+        wait_for_git(&mut child, timeout)?.success(),
+        "Cannot verify the Git checkout."
+    );
     let text = reader
         .join()
         .map_err(|_| anyhow::anyhow!("Cannot read Git output."))?
@@ -144,6 +151,24 @@ pub fn check_clean(path: &Path) -> Result<()> {
         "The worktree has local changes. Inspect it before continuing."
     );
     Ok(())
+}
+
+// Only the built-in simulator supplies this small patch. The check reads
+// both the index and the working tree without applying the proposed change.
+pub fn check_patch(path: &Path, patch: &str) -> Result<i32> {
+    let mut child = worktree_command(path)?
+        .args(["apply", "--check", "--index", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("Cannot start the Git patch check.")?;
+    let sent = child.stdin.take().unwrap().write_all(patch.as_bytes());
+    let status = wait_for_git(&mut child, Duration::from_secs(15))?;
+    sent.context("Cannot send the simulated patch to Git.")?;
+    match status.code() {
+        Some(code @ (0 | 1)) => Ok(code),
+        _ => bail!("Git could not complete the simulated patch check."),
+    }
 }
 
 fn origin(remote: &str) -> Result<String> {

@@ -127,19 +127,30 @@ pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<()
     store.finish_worktree(plan, name, &admin)
 }
 
-pub fn checkpoint(settings: &Settings, store: &Store, plan: &Plan) -> Result<&'static str> {
+#[derive(PartialEq, Eq)]
+pub struct Prepared {
+    pub path: PathBuf,
+    pub git_dir: String,
+}
+
+pub enum Checkpoint {
+    Paused(&'static str),
+    Ready(Prepared),
+}
+
+pub fn checkpoint(settings: &Settings, store: &Store, plan: &Plan) -> Result<Checkpoint> {
     plan.verify_approval(settings)?;
     let path = destination(plan)?;
     match store.worktree(plan, path.to_str().context("Worktree path must be UTF-8.")?)? {
-        WorktreeState::Unprepared => {
-            Ok("Paused before worktree preparation. Run prepare with this run ID.")
-        }
-        WorktreeState::Preparing => {
-            Ok("Worktree preparation is incomplete. Run prepare to check the existing checkout.")
-        }
-        WorktreeState::Ready(saved) => {
-            verify_ready(plan, &path, &saved)?;
-            Ok("Isolated worktree ready. No agent has run.")
+        WorktreeState::Unprepared => Ok(Checkpoint::Paused(
+            "Paused before worktree preparation. Run prepare with this run ID.",
+        )),
+        WorktreeState::Preparing => Ok(Checkpoint::Paused(
+            "Worktree preparation is incomplete. Run prepare to check the existing checkout.",
+        )),
+        WorktreeState::Ready(git_dir) => {
+            verify_ready(plan, &path, &git_dir)?;
+            Ok(Checkpoint::Ready(Prepared { path, git_dir }))
         }
     }
 }
