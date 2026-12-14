@@ -2,7 +2,9 @@ use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use sha2::{Digest, Sha256};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use uuid::Uuid;
@@ -22,6 +24,7 @@ pub enum Decision {
 pub struct Plan {
     pub id: Uuid,
     pub revision: i64,
+    pub workflow: bool,
     pub target: Target,
     pub state: String,
     pub decided_at: Option<String>,
@@ -101,17 +104,41 @@ impl Store {
         Ok(Self { db, profile })
     }
 
-    pub fn submit(&self, id: Uuid, revision: i64, target: &Target, path: &Path) -> Result<String> {
+    pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
+        self.submit(Uuid::new_v4(), 1, target, path, workflow)
+    }
+
+    pub fn revise(&mut self, previous: &Plan, path: &Path) -> Result<String> {
+        self.submit(
+            previous.id,
+            previous.revision + 1,
+            &previous.target,
+            path,
+            previous.workflow,
+        )
+    }
+
+    fn submit(
+        &mut self,
+        id: Uuid,
+        revision: i64,
+        target: &Target,
+        path: &Path,
+        workflow: bool,
+    ) -> Result<String> {
         let mut bytes = Vec::new();
         private::open_plan(path)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
             .context("Cannot read plan file.")?;
         display_text(&bytes)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open plan storage for update.")?;
         // A stop can win while the replacement is being read. Check the
         // predecessor in the same write that claims the next revision.
-        let inserted = self
-            .db
+        let inserted = tx
             .execute(
                 "INSERT INTO plans
                  (run_id, revision, profile, checkout, repository, base, plan, digest)
@@ -136,18 +163,58 @@ impl Store {
             inserted == 1,
             "This revision request is stale. Check status."
         );
-        Ok(self.summary(id, revision, "pending"))
+        if revision == 1 && workflow {
+            // Older databases gain the empty table on first use. Never enrol
+            // existing runs, even when a manual plan is revised or approved.
+            tx.execute_batch(include_str!("schema.sql"))
+                .context("Cannot initialise workflow storage.")?;
+            tx.execute(
+                "INSERT INTO workflow_runs (run_id, profile) VALUES (?, ?)",
+                params![id.to_string(), self.profile.name()],
+            )
+            .context("Cannot save workflow. No plan was submitted.")?;
+        }
+        tx.commit().context("Cannot save the plan. Check status.")?;
+        Ok(self.summary(id, revision, "pending", workflow))
+    }
+
+    // The first workflow may add the table concurrently. Read the schema and
+    // plans in one snapshot so a new workflow cannot appear as a manual run.
+    fn plan_snapshot(&self) -> Result<(Transaction<'_>, &'static str)> {
+        let snapshot = self
+            .db
+            .unchecked_transaction()
+            .context("Cannot open plan snapshot.")?;
+        let available: bool = snapshot
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+                 WHERE type='table' AND name='workflow_runs')",
+                [],
+                |row| row.get(0),
+            )
+            .context("Cannot check workflow storage.")?;
+        let column = if available {
+            "EXISTS(SELECT 1 FROM workflow_runs w WHERE w.run_id=p.run_id AND w.profile=p.profile)"
+        } else {
+            "0"
+        };
+        Ok((snapshot, column))
     }
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
-        self.db
+        let (snapshot, workflow) = self.plan_snapshot()?;
+        snapshot
             .query_row(
-                "SELECT * FROM plans WHERE profile=? AND run_id=? ORDER BY revision DESC LIMIT 1",
+                &format!(
+                    "SELECT p.*, {workflow} AS workflow FROM plans p
+                     WHERE profile=? AND run_id=? ORDER BY revision DESC LIMIT 1"
+                ),
                 params![self.profile.name(), id.to_string()],
                 |row| {
                     Ok(Plan {
                         id,
                         revision: row.get("revision")?,
+                        workflow: row.get("workflow")?,
                         target: Target {
                             path: row.get("checkout")?,
                             repository: row.get("repository")?,
@@ -214,7 +281,7 @@ impl Store {
         ensure!(changed == 1, "This review is stale. Check status.");
         tx.commit()
             .context("Cannot save the stop decision. Check status.")?;
-        Ok(self.summary(plan.id, plan.revision, "stopped"))
+        Ok(self.summary(plan.id, plan.revision, "stopped", plan.workflow))
     }
 
     pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<String> {
@@ -245,26 +312,28 @@ impl Store {
             )
             .context("Cannot record the decision. Check status.")?;
         ensure!(changed == 1, "This review is stale. Check status.");
-        Ok(self.summary(plan.id, plan.revision, state))
+        Ok(self.summary(plan.id, plan.revision, state, plan.workflow))
     }
 
-    pub fn summary(&self, id: Uuid, revision: i64, state: &str) -> String {
+    pub fn summary(&self, id: Uuid, revision: i64, state: &str, workflow: bool) -> String {
+        let suffix = if workflow { "  workflow" } else { "" };
         format!(
-            "{id}  {}  revision {revision}  {state}",
+            "{id}  {}  revision {revision}  {state}{suffix}",
             self.profile.name()
         )
     }
 
     pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
-        let summaries = self
-            .db
-            .prepare(
-                "SELECT run_id, revision, state FROM plans p
-                 WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
-                   AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
-                 ORDER BY rowid DESC",
-            )
+        let (snapshot, workflow) = self.plan_snapshot()?;
+        let sql = format!(
+            "SELECT run_id, revision, state, {workflow} FROM plans p
+             WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
+               AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
+             ORDER BY rowid DESC"
+        );
+        let summaries = snapshot
+            .prepare(&sql)
             .context("Cannot query run status.")?
             .query_map(
                 params![self.profile.name(), id.map(|v| v.to_string())],
@@ -273,14 +342,15 @@ impl Store {
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,
                         row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
                     ))
                 },
             )
             .context("Cannot read run status.")?
             .map(|row| {
-                let (raw, revision, state) = row.context("Invalid stored run.")?;
+                let (raw, revision, state, workflow) = row.context("Invalid stored run.")?;
                 let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
-                Ok(self.summary(id, revision, &state))
+                Ok(self.summary(id, revision, &state, workflow))
             })
             .collect::<Result<Vec<_>>>()?;
 
@@ -296,24 +366,68 @@ impl Store {
 mod tests {
     use super::*;
 
-    #[test]
-    fn stopping_a_legacy_request_prevents_a_concurrent_replacement() {
+    fn private_directory() -> tempfile::TempDir {
         #[cfg(unix)]
-        let tmp = {
+        {
             use std::os::unix::fs::PermissionsExt;
             tempfile::Builder::new()
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
                 .unwrap()
-        };
+        }
         #[cfg(not(unix))]
-        let tmp = tempfile::tempdir().unwrap();
-        let database = tmp.path().join("runs.sqlite3");
-        let connect = || Store {
-            db: Connection::open(&database).unwrap(),
+        tempfile::tempdir().unwrap()
+    }
+
+    fn connect(database: &Path) -> Store {
+        Store {
+            db: Connection::open(database).unwrap(),
             profile: Profile::Enterprise,
+        }
+    }
+
+    #[test]
+    fn status_cannot_mislabel_the_first_workflow_during_a_legacy_upgrade() {
+        let tmp = private_directory();
+        let database = tmp.path().join("runs.sqlite3");
+        let mut writer = connect(&database);
+        writer
+            .db
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        writer.db.execute_batch(include_str!("schema.sql")).unwrap();
+        writer.db.execute("DROP TABLE workflow_runs", []).unwrap();
+        let reader = connect(&database);
+        let (snapshot, column) = reader.plan_snapshot().unwrap();
+
+        // The first workflow commits between schema discovery and reading plans.
+        let target = Target {
+            path: "checkout".into(),
+            repository: "github/acme/demo".into(),
+            base: "a".repeat(40),
         };
-        let submitter = connect();
+        let plan = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+        std::fs::write(plan.path(), "proposal").unwrap();
+        let path = dunce::canonicalize(plan.path()).unwrap();
+        let summary = writer.start(&target, &path, true).unwrap();
+
+        let visible = snapshot
+            .query_row(&format!("SELECT {column} FROM plans p"), [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .optional()
+            .unwrap();
+        assert_eq!(visible, None);
+        drop(snapshot);
+        assert!(summary.ends_with("workflow"));
+        assert_eq!(reader.status(None).unwrap(), [summary]);
+    }
+
+    #[test]
+    fn stopping_a_legacy_request_prevents_a_concurrent_replacement() {
+        let tmp = private_directory();
+        let database = tmp.path().join("runs.sqlite3");
+        let mut submitter = connect(&database);
         submitter
             .db
             .execute_batch(include_str!("schema.sql"))
@@ -345,13 +459,11 @@ mod tests {
         std::fs::write(file.path(), "replacement").unwrap();
         let path = dunce::canonicalize(file.path()).unwrap();
         let previous = submitter.latest(id).unwrap();
-        let mut reviewer = connect();
+        let mut reviewer = connect(&database);
         let snapshot = reviewer.latest(id).unwrap();
         reviewer.stop_revision_request(&snapshot).unwrap();
         assert!(reviewer.stop_revision_request(&snapshot).is_err());
-        let error = submitter
-            .submit(id, previous.revision + 1, &previous.target, &path)
-            .unwrap_err();
+        let error = submitter.revise(&previous, &path).unwrap_err();
         assert!(error.to_string().contains("stale"));
         let stopped = submitter.latest(id).unwrap();
         assert_eq!(stopped.state, "stopped");

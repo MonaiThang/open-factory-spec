@@ -1,4 +1,4 @@
-//! Local plan review only. No operation dispatches a worker.
+//! Local plan review and workflow recovery. No operation dispatches a worker.
 
 mod checkout;
 mod private;
@@ -18,7 +18,7 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Save local factory plans and record terminal decisions"
+    about = "Review local factory plans and resume saved workflows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -34,11 +34,16 @@ enum Command {
         checkout: PathBuf,
         #[arg(long)]
         plan: PathBuf,
+        /// Enable recovery with resume. Approval still stops before execution.
+        #[arg(long)]
+        workflow: bool,
     },
     /// List run states without displaying private plans or checkout paths.
     Status { run_id: Option<Uuid> },
     /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
+    /// Reopen a workflow's pending review or report its saved checkpoint.
+    Resume { run_id: Uuid },
     /// Submit a replacement after the owner requested a revision.
     Revise {
         run_id: Uuid,
@@ -69,32 +74,61 @@ fn run(command: Command) -> Result<()> {
                 settings.profile.name()
             )
         }
-        Command::Start { checkout, plan } => {
+        Command::Start {
+            checkout,
+            plan,
+            workflow,
+        } => {
             let target = settings.target(&checkout)?;
-            Store::open(&settings, false)?.submit(Uuid::new_v4(), 1, &target, &plan)?
+            Store::open(&settings, false)?.start(&target, &plan, workflow)?
         }
         Command::Status { run_id } => {
             let summaries = Store::open(&settings, false)?.status(run_id)?;
             return show_status(&summaries);
         }
-        Command::Review { run_id } => {
+        Command::Review { run_id } | Command::Resume { run_id } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
+            if matches!(command, Command::Resume { .. }) {
+                return resume(&settings, &mut store, plan);
+            }
             return review(&settings, &mut store, plan);
         }
         Command::Revise { run_id, plan } => {
-            let store = Store::open(&settings, false)?;
+            let mut store = Store::open(&settings, false)?;
             let previous = store.latest(run_id)?;
             ensure!(
                 previous.state == "revision_requested",
                 "A new plan requires a revision request."
             );
             settings.verify_target(&previous.target)?;
-            store.submit(run_id, previous.revision + 1, &previous.target, &plan)?
+            store.revise(&previous, &plan)?
         }
     };
     confirm(&confirmation);
     Ok(())
+}
+
+fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
+    ensure!(
+        plan.workflow,
+        "This run is for plan review only. Use review or start a new run with --workflow."
+    );
+    let checkpoint = match plan.state.as_str() {
+        "pending" | "revision_requested" => return review(settings, store, plan),
+        "approved" => {
+            plan.text()?;
+            ensure!(plan.decided_at.is_some(), "Missing decision timestamp.");
+            settings.verify_target(&plan.target)?;
+            "Paused before worktree preparation. No work has started."
+        }
+        "stopped" => "This workflow is closed.",
+        _ => anyhow::bail!("Unknown workflow state."),
+    };
+    show_status(&[
+        store.summary(plan.id, plan.revision, &plan.state, plan.workflow),
+        checkpoint.to_owned(),
+    ])
 }
 
 // The write has already committed. Only repeat the non-private summary on stderr.
@@ -167,7 +201,7 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     );
     let text = plan.text()?;
     let mut output = io::stdout().lock();
-    let summary = store.summary(plan.id, plan.revision, &plan.state);
+    let summary = store.summary(plan.id, plan.revision, &plan.state, plan.workflow);
     writeln!(
         output,
         "{summary}\nRepository {:?} at {:?}\nBase {}\nPlan SHA-256 {}\n\n\

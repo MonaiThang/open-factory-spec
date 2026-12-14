@@ -15,3 +15,10 @@ CREATE TABLE IF NOT EXISTS plans (
     stopped_at TEXT,
     PRIMARY KEY (run_id, revision)
 );
+
+-- Only new runs can opt in. The latest plan revision and its decision
+-- are the durable checkpoint until worktree preparation begins.
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    run_id TEXT NOT NULL PRIMARY KEY,
+    profile TEXT NOT NULL
+);

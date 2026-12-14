@@ -46,7 +46,7 @@ and `PLAN` with the plan's direct absolute path.
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN"
 ```
 
-Use the first value printed by `start` as `RUN-ID`. To resume later, use
+Use the first value printed by `start` as `RUN-ID`. To review later, use
 `status` to find the ID. Review in a private terminal. The runner displays
 the saved plan, checkout, base commit and SHA-256 digest. Editing the
 source file leaves the saved revision unchanged.
@@ -80,6 +80,33 @@ the confirmation cannot reach standard output. It tries to send a warning
 and the summary to standard error. Check `status` before retrying, especially
 after `start`, which creates a new run each time.
 
+## Resume a workflow after an interruption
+
+To start a resumable workflow, add `--workflow` when you submit the first
+plan. SQLite saves that choice and the plan in one transaction. Existing
+runs and plans started without the flag stay review-only. Use `review`
+for those runs, even after running `init` again.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN" --workflow
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- resume RUN-ID
+```
+
+After an interruption, use `status` in the same profile to find the run
+marked `workflow`. Skip `start` and run `resume` with that ID. Recovery uses
+the latest saved plan and decision, even if the original file has changed.
+
+| Saved state | What `resume` does |
+| --- | --- |
+| `pending` | Reopens the saved plan for an interactive decision. |
+| `revision_requested` | Shows the feedback in a private terminal. Press Enter to keep the request open or type `stop`. Submit a replacement with `revise` as above. |
+| `approved` | Confirms the decision has a timestamp and checks the plan digest, registered checkout, origin and base commit. Pauses before worktree preparation. |
+| `stopped` | Reports the closed workflow. |
+
+Approval still ends the command. Repeating `resume` on an approved workflow
+does not change the decision, create a worktree or call an agent.
+
 ## Build a standalone executable
 
 Run the release build from the repository root. The resulting executable
@@ -93,7 +120,7 @@ cargo build --locked --release --manifest-path factory/runner/Cargo.toml
 With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
-Use the same executable with `init`, `start`, `review` and `revise`.
+Use the same executable with `init`, `start`, `review`, `revise` and `resume`.
 
 ## Planned agent workflow
 

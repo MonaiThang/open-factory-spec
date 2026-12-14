@@ -235,6 +235,23 @@ impl Fixture {
         id
     }
 
+    fn start_workflow(&self, repo: &Repo) -> String {
+        let plan = self.home.join("plan.md");
+        self.write_private(&plan, "private workflow proposal");
+        let output = self
+            .command()
+            .args(["start", "--workflow"])
+            .arg(&repo.path)
+            .arg("--plan")
+            .arg(plan)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let summary = text(&output.stdout);
+        assert!(summary.contains("revision 1  pending  workflow"));
+        summary.split_whitespace().next().unwrap().to_owned()
+    }
+
     fn status(&self, id: Option<&str>) -> Output {
         match id {
             Some(id) => self.cli(["status", id]),
@@ -313,6 +330,111 @@ fn closed_output_preserves_committed_writes_and_real_errors() {
         .unwrap();
     assert_eq!(failed.code(), Some(1));
     assert_eq!(fixture.status(None).stdout, status.stdout);
+}
+
+#[test]
+fn workflow_start_rolls_back_the_plan_if_opt_in_cannot_be_saved() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_workflow BEFORE INSERT ON workflow_runs
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    let plan = fixture.home.join("plan.md");
+    fixture.write_private(&plan, "private proposal");
+    let failed = fixture
+        .command()
+        .args(["start", "--workflow"])
+        .arg(&repo.path)
+        .arg("--plan")
+        .arg(plan)
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(text(&failed.stderr).contains("Cannot save workflow"));
+    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+    let manual = fixture.start(&repo, "review only");
+    assert!(!fixture.cli(["resume", &manual]).status.success());
+}
+
+#[test]
+fn workflow_does_not_enrol_legacy_approvals_or_cross_profiles() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let legacy = fixture.start(&repo, "previously approved plan");
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    db.execute_batch(
+        "DROP TABLE workflow_runs;
+         UPDATE plans SET state='approved', decided_at=CURRENT_TIMESTAMP;",
+    )
+    .unwrap();
+    let check_legacy = || {
+        let summary = fixture.status(Some(&legacy));
+        assert!(summary.status.success());
+        assert!(text(&summary.stdout).trim().ends_with("approved"));
+        let result = fixture.cli(["resume", &legacy]);
+        assert!(!result.status.success());
+        assert!(text(&result.stderr).contains("plan review only"));
+        assert!(result.stdout.is_empty());
+    };
+    check_legacy();
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='workflow_runs'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "reading a legacy run should not migrate it");
+    let id = fixture.start_workflow(&repo);
+    fixture.init();
+    check_legacy();
+    let pending = fixture.cli(["resume", &id]);
+    assert!(!pending.status.success());
+    assert!(text(&pending.stderr).contains("interactive terminal"));
+    assert!(pending.stdout.is_empty());
+
+    fixture.set_profile("experiment");
+    fixture.init();
+    let hidden = fixture.cli(["resume", &id]);
+    assert!(!hidden.status.success());
+    assert!(text(&hidden.stderr).contains("Unknown run"));
+    assert!(hidden.stdout.is_empty());
+}
+
+#[test]
+fn workflow_resume_checks_the_approved_snapshot_and_keeps_stopped_runs_closed() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start_workflow(&repo);
+    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
+    db.execute("UPDATE plans SET state='approved'", []).unwrap();
+    let incomplete = fixture.cli(["resume", &id]);
+    assert!(!incomplete.status.success());
+    assert!(text(&incomplete.stderr).contains("Missing decision timestamp"));
+    db.execute(
+        "UPDATE plans SET decided_at=CURRENT_TIMESTAMP, plan=X'41'",
+        [],
+    )
+    .unwrap();
+    let altered = fixture.cli(["resume", &id]);
+    assert!(!altered.status.success());
+    assert!(text(&altered.stderr).contains("integrity check"));
+
+    db.execute("UPDATE plans SET state='stopped'", []).unwrap();
+    fixture.set_repositories(&[], &[]);
+    let closed = fixture.cli(["resume", &id]);
+    assert!(closed.status.success(), "{}", text(&closed.stderr));
+    assert!(text(&closed.stdout).contains("stopped  workflow"));
+    assert!(text(&closed.stdout).contains("closed"));
 }
 
 #[test]
@@ -958,6 +1080,10 @@ struct Terminal {
 #[cfg(unix)]
 impl Terminal {
     fn review(fixture: &Fixture, id: &str) -> Self {
+        Self::open(fixture, "review", id)
+    }
+
+    fn open(fixture: &Fixture, command_name: &str, id: &str) -> Self {
         use nix::pty::openpty;
         use std::fs::File;
 
@@ -966,7 +1092,7 @@ impl Terminal {
         let slave = File::from(pty.slave);
         let mut command = fixture.command();
         command
-            .args(["review", id])
+            .args([command_name, id])
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
             .stderr(Stdio::from(slave));
@@ -1027,6 +1153,71 @@ impl Drop for Terminal {
             let _ = self.child.wait();
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn workflow_resumes_the_latest_saved_revision_after_interruption() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo("checkout", "demo");
+    fixture.set_repositories(&[repo.config()], &[]);
+    fixture.init();
+    let id = fixture.start_workflow(&repo);
+    let interrupted = Terminal::open(&fixture, "resume", &id);
+    assert!(text(&interrupted.output).contains("private workflow proposal"));
+    drop(interrupted); // Kill the CLI while it is waiting for a decision.
+
+    let plan = fixture.home.join("plan.md");
+    fixture.write_private(&plan, "replacement proposal");
+    let mut resumed = Terminal::open(&fixture, "resume", &id);
+    assert!(text(&resumed.output).contains("private workflow proposal"));
+    resumed.send(b"revise\nInclude a regression test\n");
+    assert!(resumed.wait().success());
+    let mut waiting = Terminal::open(&fixture, "resume", &id);
+    assert!(text(&waiting.output).contains("Include a regression test"));
+    waiting.send(b"\n");
+    assert!(waiting.wait().success());
+
+    let revised = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(plan)
+        .output()
+        .unwrap();
+    assert!(revised.status.success(), "{}", text(&revised.stderr));
+    let mut stale = Terminal::open(&fixture, "resume", &id);
+    let mut approval = Terminal::open(&fixture, "resume", &id);
+    assert!(text(&approval.output).contains("revision 2  pending  workflow"));
+    assert!(text(&approval.output).contains("replacement proposal"));
+    approval.send(b"approve\n");
+    assert!(approval.wait().success());
+    stale.send(b"stop\n");
+    assert!(!stale.wait().success());
+    fixture.init();
+
+    let before = fixture.status(Some(&id)).stdout;
+    assert!(text(&before).contains("revision 2  approved  workflow"));
+    for _ in 0..2 {
+        let result = fixture.cli(["resume", &id]);
+        assert!(result.status.success(), "{}", text(&result.stderr));
+        let summary = text(&result.stdout);
+        assert!(summary.contains("revision 2  approved  workflow"));
+        assert!(summary.contains("worktree"));
+        assert!(!summary.contains("proposal"));
+        assert!(!summary.contains(fixture.home.to_str().unwrap()));
+    }
+    assert_eq!(fixture.status(Some(&id)).stdout, before);
+    fixture.git(
+        &repo.path,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/other.git",
+        ],
+    );
+    assert!(!fixture.cli(["resume", &id]).status.success());
+    assert_eq!(fixture.status(Some(&id)).stdout, before);
 }
 
 #[cfg(unix)]
