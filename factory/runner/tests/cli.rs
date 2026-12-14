@@ -1,3 +1,5 @@
+#[path = "cli/failover.rs"]
+mod failover;
 #[path = "cli/simulation.rs"]
 mod simulation;
 #[path = "cli/worktree.rs"]

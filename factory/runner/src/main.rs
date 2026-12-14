@@ -1,6 +1,7 @@
 //! Local plan review and workflow recovery. No operation dispatches a worker.
 
 mod checkout;
+mod failover;
 mod private;
 mod settings;
 mod simulation;
@@ -49,7 +50,12 @@ enum Command {
     /// Prepare or verify a detached worktree for an approved workflow.
     Prepare { run_id: Uuid },
     /// Check a simulated patch without applying it or calling an agent.
-    Simulate { run_id: Uuid },
+    Simulate {
+        run_id: Uuid,
+        /// Rehearse comma-separated implementation outcomes in route order.
+        #[arg(long, value_delimiter = ',')]
+        outcomes: Vec<failover::Outcome>,
+    },
     /// Submit a replacement after the owner requested a revision.
     Revise {
         run_id: Uuid,
@@ -101,12 +107,12 @@ fn run(command: Command) -> Result<()> {
                 plan.revision
             )
         }
-        Command::Simulate { run_id } => {
+        Command::Simulate { run_id, outcomes } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
-            let result = simulation::run(&settings, &mut store, &plan)?;
+            let result = simulation::run(&settings, &mut store, &plan, &outcomes)?;
             let summary = format!("{run_id}  revision {}  {}", plan.revision, result.summary());
-            ensure!(result.exit_code == 0, "{summary}");
+            ensure!(result.passed(), "{summary}");
             summary
         }
         Command::Review { run_id } | Command::Resume { run_id } => {

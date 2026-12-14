@@ -1,17 +1,115 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OptionalExtension, TransactionBehavior, named_params, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, named_params, params};
+use sha2::{Digest, Sha256};
 
 use super::{Plan, Store, has_table};
-use crate::simulation::{CHECK, Simulation};
+use crate::failover::{Contributors, Dispatch};
+use crate::settings::Profile;
+use crate::simulation::{CHECK, Report, Simulation};
 use crate::worktree::Prepared;
 
+struct History {
+    current: Option<(Dispatch, String)>,
+    contributors: Contributors,
+}
+
+// Check the original serialised bytes so a future change to YAML formatting
+// cannot change the identity of a saved attempt list.
+fn attempts_digest(
+    profile: Profile,
+    plan: &Plan,
+    tree: &Prepared,
+    revision: i64,
+    digest: &str,
+    approval: &str,
+    attempts: &str,
+) -> String {
+    let record = format!(
+        "{}\0{}\0{revision}\0{digest}\0{approval}\0{}\0{}\0{attempts}",
+        profile.name(),
+        plan.id,
+        plan.target.base,
+        tree.git_dir
+    );
+    format!("{:x}", Sha256::digest(record))
+}
+
+fn history(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> Result<History> {
+    let mut history = History {
+        current: None,
+        contributors: Contributors::default(),
+    };
+    if !has_table(db, "simulation_dispatches")? {
+        return Ok(history);
+    }
+    // A new revision gets new candidates, but retains every earlier contributor.
+    let mut query = db
+        .prepare(
+            "SELECT revision, p.digest, p.decided_at, d.attempts, d.attempts_sha256,
+                    p.profile=? AND p.base=?
+             FROM simulation_dispatches d JOIN plans p USING (run_id, revision)
+             WHERE run_id=? AND revision<=? ORDER BY revision",
+        )
+        .context("Cannot read simulation attempts.")?;
+    let mut rows = query
+        .query(params![
+            profile.name(),
+            plan.target.base,
+            plan.id.to_string(),
+            plan.revision
+        ])
+        .context("Cannot query simulation attempts.")?;
+    while let Some(row) = rows.next().context("Cannot read simulation attempts.")? {
+        let revision: i64 = row.get(0)?;
+        let digest: String = row.get(1)?;
+        let approval: String = row.get(2)?;
+        let attempts: String = row.get(3)?;
+        let saved: String = row.get(4)?;
+        ensure!(
+            row.get::<_, bool>(5)?
+                && saved
+                    == attempts_digest(
+                        profile, plan, tree, revision, &digest, &approval, &attempts
+                    ),
+            "The saved simulation attempts failed their integrity check."
+        );
+        let dispatch: Dispatch =
+            serde_yaml_ng::from_str(&attempts).context("Cannot decode simulated attempts.")?;
+        dispatch.validate(profile)?;
+        history.contributors.include(Some(&dispatch));
+        if revision == plan.revision {
+            ensure!(
+                digest == plan.digest() && plan.decided_at.as_ref() == Some(&approval),
+                "Simulation approval changed."
+            );
+            history.current = Some((dispatch, saved));
+        }
+    }
+    if plan.revision > 1 && has_table(db, "simulations")? {
+        let unattributed: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM simulations s
+             LEFT JOIN simulation_dispatches d USING (run_id, revision)
+             WHERE s.run_id=? AND s.revision<? AND d.run_id IS NULL)",
+            params![plan.id.to_string(), plan.revision],
+            |row| row.get(0),
+        )?;
+        if unattributed {
+            history.contributors.include(None);
+        }
+    }
+    Ok(history)
+}
+
 impl Store {
-    pub fn simulation(&self, plan: &Plan, tree: &Prepared) -> Result<Option<Simulation>> {
+    pub fn simulation(&self, plan: &Plan, tree: &Prepared) -> Result<Option<Report>> {
         let snapshot = self
             .db
             .unchecked_transaction()
             .context("Cannot read simulation storage.")?;
+        let mut history = history(&snapshot, self.profile, plan, tree)
+            .context("Cannot validate the saved simulation history.")?;
         if !has_table(&snapshot, "simulations")? {
+            ensure!(history.current.is_none(), "Missing simulation storage.");
             return Ok(None);
         }
         let saved = snapshot
@@ -39,23 +137,51 @@ impl Store {
             )
             .optional()
             .context("Cannot read the saved simulation.")?;
-        let Some((matches, result, digest)) = saved else {
-            return Ok(None);
+        let check = if let Some((matches, result, digest)) = saved {
+            ensure!(
+                matches,
+                "The simulation differs from this approved workflow."
+            );
+            let attempts = history.current.as_ref().map(|(_, digest)| digest.as_str());
+            result.validate(plan, attempts, &digest)?;
+            Some(result)
+        } else {
+            None
         };
-        ensure!(
-            matches,
-            "The simulation differs from this approved workflow."
-        );
-        result.validate(plan, &digest)?;
-        Ok(Some(result))
+        let dispatch = history.current.map(|(dispatch, _)| dispatch);
+        match &dispatch {
+            Some(attempts) => ensure!(
+                attempts.produced_patch() == check.is_some(),
+                "The simulation attempts and patch check disagree."
+            ),
+            None if check.is_some() => history.contributors.include(None),
+            None => return Ok(None),
+        }
+        Ok(Some(Report {
+            dispatch,
+            check,
+            contributors: history.contributors,
+        }))
     }
 
     pub fn save_simulation(
         &mut self,
         plan: &Plan,
         tree: &Prepared,
-        result: &Simulation,
-    ) -> Result<()> {
+        dispatch: &Dispatch,
+        check: Option<&Simulation>,
+    ) -> Result<Report> {
+        let attempts =
+            serde_yaml_ng::to_string(dispatch).context("Cannot encode simulation attempts.")?;
+        let digest = attempts_digest(
+            self.profile,
+            plan,
+            tree,
+            plan.revision,
+            plan.digest(),
+            plan.decided_at.as_deref().context("Missing approval.")?,
+            &attempts,
+        );
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -64,11 +190,8 @@ impl Store {
             .context("Cannot initialise simulation storage.")?;
         let inserted = tx
             .execute(
-                "INSERT INTO simulations
-                     (run_id, revision, profile, plan_digest, approved_at, base, git_dir,
-                      patch, check_name, exit_code, evidence_sha256)
-                 SELECT run_id, revision, profile, digest, decided_at, base, git_dir,
-                        :patch, :check, :code, :evidence
+                "INSERT INTO simulation_dispatches (run_id, revision, attempts, attempts_sha256)
+                 SELECT run_id, revision, :attempts, :attempts_digest
                  FROM plans JOIN workflow_runs USING (run_id, profile)
                      JOIN worktrees USING (run_id, profile, revision, digest, repository, base)
                  WHERE run_id=:id AND revision=:revision AND profile=:profile
@@ -76,6 +199,7 @@ impl Store {
                    AND checkout=:source AND repository=:repository AND base=:base
                    AND path=:path AND git_dir=:admin
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=:id AND revision>:revision)
+                   AND NOT EXISTS (SELECT 1 FROM simulations WHERE run_id=:id AND revision=:revision)
                  ON CONFLICT(run_id, revision) DO NOTHING",
                 named_params! {
                     ":id": plan.id.to_string(), ":revision": plan.revision,
@@ -83,19 +207,42 @@ impl Store {
                     ":digest": plan.digest(), ":plan": plan.bytes,
                     ":source": plan.target.path, ":repository": plan.target.repository,
                     ":base": plan.target.base, ":path": tree.path.to_str(), ":admin": tree.git_dir,
-                    ":patch": result.patch, ":check": CHECK, ":code": result.exit_code,
-                    ":evidence": result.digest(plan),
+                    ":attempts": attempts, ":attempts_digest": digest,
                 },
             )
             .context("Cannot save the simulation. Check resume before retrying.")?;
-        tx.commit().context("Cannot commit the simulation.")?;
-        if inserted == 0 {
-            // A simultaneous rehearsal may have committed the identical result.
-            ensure!(
-                self.simulation(plan, tree)?.as_ref() == Some(result),
-                "The workflow changed during simulation. Check resume."
-            );
+        if inserted == 1
+            && let Some(result) = check
+        {
+            tx.execute(
+                "INSERT INTO simulations (run_id, revision, profile, plan_digest, approved_at,
+                    base, git_dir, patch, check_name, exit_code, evidence_sha256)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    plan.id.to_string(),
+                    plan.revision,
+                    self.profile.name(),
+                    plan.digest(),
+                    plan.decided_at,
+                    plan.target.base,
+                    tree.git_dir,
+                    result.patch,
+                    CHECK,
+                    result.exit_code,
+                    result.digest(plan, Some(&digest))
+                ],
+            )
+            .context("Cannot save the simulation. Check resume before retrying.")?;
         }
-        Ok(())
+        tx.commit().context("Cannot commit the simulation.")?;
+        // A simultaneous simulation can win only once, including paused runs.
+        let saved = self
+            .simulation(plan, tree)?
+            .context("The workflow changed during simulation.")?;
+        ensure!(
+            saved.dispatch.as_ref() == Some(dispatch) && saved.check.as_ref() == check,
+            "This revision already has a different simulation. Use resume."
+        );
+        Ok(saved)
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 
-fn prepared_workflow() -> (Fixture, Repo, String) {
+pub(super) fn prepared_workflow() -> (Fixture, Repo, String) {
     let (fixture, repo) = registered_checkout();
     let id = fixture.approved_workflow(&repo);
     let prepared = fixture.cli(["prepare", &id]);
@@ -132,6 +132,12 @@ fn simulate_reports_a_patch_collision_without_modifying_the_tracked_file() {
     assert!(!result.status.success());
     let error = text(&result.stderr);
     assert!(error.contains("failed"), "{error}");
+    assert!(error.contains("codex success"));
+    assert!(error.contains("Simulated contributors  codex"));
+    assert!(
+        !error.contains("claude-code"),
+        "verification cannot trigger failover"
+    );
     assert!(!error.contains(fixture.home.to_str().unwrap()));
     assert!(!error.contains("private workflow proposal"));
 
@@ -256,17 +262,27 @@ fn an_interrupted_save_leaves_no_partial_evidence_and_can_be_retried() {
          BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
     )
     .unwrap();
-    let interrupted = fixture.cli(["simulate", &id]);
+    let interrupted = fixture.cli(["simulate", &id, "--outcomes", "rate-limited"]);
     assert!(!interrupted.status.success());
     assert!(!text(&interrupted.stderr).contains("passed"));
+    let attempts: i64 = db
+        .query_row("SELECT count(*) FROM simulation_dispatches", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        attempts, 0,
+        "the attempt history must roll back with the failed check save"
+    );
     let resumed = fixture.cli(["resume", &id]);
     assert!(resumed.status.success());
     assert!(text(&resumed.stdout).contains("worktree ready"));
     db.execute_batch("DROP TRIGGER interrupt_simulation")
         .unwrap();
-    let retry = fixture.cli(["simulate", &id]);
+    let retry = fixture.cli(["simulate", &id, "--outcomes", "rate-limited"]);
     assert!(retry.status.success(), "{}", text(&retry.stderr));
     assert!(text(&retry.stdout).contains("passed"));
+    assert!(text(&retry.stdout).contains("claude-code success"));
 }
 
 #[test]

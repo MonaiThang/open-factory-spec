@@ -54,3 +54,15 @@ CREATE TABLE IF NOT EXISTS simulations (
     PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
+
+-- Each simulated implementation is a single, side-effect-free computation.
+-- Keep the ordered attempt list even when there is no patch to check.
+CREATE TABLE IF NOT EXISTS simulation_dispatches (
+    run_id TEXT NOT NULL REFERENCES worktrees(run_id),
+    revision INTEGER NOT NULL,
+    attempts TEXT NOT NULL,
+    attempts_sha256 TEXT NOT NULL,
+    recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);

@@ -143,22 +143,64 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- simulate
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- resume RUN-ID
 ```
 
-The built-in simulator proposes adding `factory-simulation.txt` and runs
-`git apply --check --index` in the prepared worktree. Git checks whether
+By default the first simulated implementer succeeds. The simulator proposes
+adding `factory-simulation.txt` and runs `git apply --check --index`
+in the prepared worktree. Git checks whether
 the patch would apply without writing the file or changing the index.
 If that file already exists at the approved commit, the check fails and
 `simulate` exits with an error. The existing file stays untouched.
 
-The runner saves the synthetic patch, check, exit code and evidence digest
-together in the profile's private SQLite database. Both `resume` and a
-repeat `simulate` revalidate the workflow, worktree and evidence before
+The runner saves the ordered attempts and any synthetic patch, check,
+exit code and evidence digest together in the profile's private SQLite
+database. Both `resume` and a repeat `simulate` revalidate the workflow,
+worktree and evidence before
 reporting the saved result. If interrupted before the save, run `simulate`
-again. `resume` never starts a simulation.
+again with the original options. `resume` never starts a simulation.
 
 A pass means Git accepted the synthetic patch. The simulator never
 implements the plan, executes commands from it or runs project checks.
 The `approved` state in `status` still refers to the plan. Simulation
 cannot approve a change.
+
+### Rehearse automatic failover
+
+Use `--outcomes` on the first simulation of a prepared plan revision.
+For example, to rehearse an enterprise rate limit followed by a successful
+fallback, run the following command.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- simulate RUN-ID --outcomes rate-limited,success
+```
+
+The runner takes the implementer order and retry rules from the profile
+and factory YAML bundled at build time. It tries each candidate at most
+once. An omitted outcome defaults to `success`.
+
+| Profile | First attempt | Fallback | Contributor in this example |
+| --- | --- | --- | --- |
+| Enterprise | `codex` | `claude-code` | `claude-code` |
+| Experiment | `opencode/simulated-a` | `opencode/simulated-b` | `opencode` |
+
+Both OpenCode names are fictional. The simulator makes no model calls,
+spends no credits and performs no live pricing checks.
+
+| Simulated outcome | What happens |
+| --- | --- |
+| `success` | Credit the tool and check the patch. A failed Git check never triggers failover. |
+| `unavailable`, `rate-limited`, `transient-error` | Assume no side effects. Try the next candidate or pause if none remain. |
+| `denied`, `failed` | Pause without crediting the tool. |
+| `partial` | Credit the tool for a partial contribution and pause for inspection. |
+| `uncertain` | Mark attribution unknown and pause for inspection. |
+| `cli-unavailable` | In experiments, pause if OpenCode itself is unavailable. |
+
+A pause skips the patch check and returns a non-zero exit code. Use
+`resume RUN-ID` to inspect the saved attempts and contributors. Repeating
+`simulate` reports the same result. You cannot replace it with different
+outcomes. Use a new workflow to try another scenario.
+
+Contributors are tracked by tool across the run's revisions. Earlier
+simulations without attempt records show unknown attribution. The runner
+does not select a reviewer or grant change approval.
 
 ## Build a standalone executable
 
