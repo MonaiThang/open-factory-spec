@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::{Child, ExitStatus};
@@ -40,9 +42,27 @@ impl Repo {
     }
 }
 
+// The runner checks every ancestor. Set modes at creation without changing
+// the process-wide umask shared by parallel tests.
+fn create_private_dirs(path: &Path) {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
+        .recursive(true)
+        .create(path)
+        .expect("create private test directories");
+}
+
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().expect("create isolated test home");
+        #[cfg(unix)]
+        let temp = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir();
+        #[cfg(not(unix))]
+        let temp = tempfile::tempdir();
+        let temp = temp.expect("create isolated test home");
         let home = dunce::canonicalize(temp.path()).expect("resolve temporary home");
         #[cfg(not(windows))]
         let (config, state) = (
@@ -54,7 +74,7 @@ impl Fixture {
             home.join("localappdata/open-factory/config"),
             home.join("localappdata/open-factory/state"),
         );
-        fs::create_dir_all(&config).expect("create private config directory");
+        create_private_dirs(&config);
         let git_config = home.join(".gitconfig");
         fs::write(&git_config, "[protocol \"https\"]\n\tallow = never\n")
             .expect("disable https Git transport");
@@ -84,23 +104,14 @@ impl Fixture {
         };
         fixture.set_profile("enterprise");
         fixture.set_repositories(&[], &[]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&fixture.config, fs::Permissions::from_mode(0o700))
-                .expect("set private directory mode");
-        }
         fixture
     }
 
     fn write_private(&self, path: &Path, contents: impl AsRef<[u8]>) {
         fs::write(path, contents).expect("write isolated configuration");
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-                .expect("set private file mode");
-        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .expect("set private file mode");
     }
 
     fn set_profile(&self, profile: &str) {
@@ -189,6 +200,12 @@ impl Fixture {
         );
     }
 
+    fn init_error(&self) -> String {
+        let output = self.cli(["init"]);
+        assert!(!output.status.success(), "init unexpectedly succeeded");
+        text(&output.stderr)
+    }
+
     fn start(&self, repo: &Repo, plan_text: &str) -> String {
         let plan = self.home.join("plan.md");
         fs::write(&plan, plan_text).expect("write owner supplied plan");
@@ -234,7 +251,6 @@ fn init_creates_separate_private_profile_databases() {
     assert!(!experiment.exists());
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             fs::metadata(&enterprise).unwrap().permissions().mode() & 0o777,
             0o600
@@ -485,21 +501,21 @@ fn init_requires_lists_for_both_profiles_before_creating_state() {
 fn init_rejects_unknown_profile_duplicate_keys_and_cross_profile_reuse() {
     let fixture = Fixture::new();
     fixture.set_profile("unknown");
-    assert!(!fixture.cli(["init"]).status.success());
+    assert!(fixture.init_error().contains("settings.yaml"));
     fixture.write_private(
         &fixture.config.join("settings.yaml"),
         b"profile: enterprise\nprofile: private_value\n",
     );
-    let output = fixture.cli(["init"]);
-    assert!(!output.status.success());
-    assert!(!text(&output.stderr).contains("private_value"));
-    assert!(!text(&output.stderr).contains(fixture.home.to_str().unwrap()));
+    let error = fixture.init_error();
+    assert!(error.contains("settings.yaml"));
+    assert!(!error.contains("private_value"));
+    assert!(!error.contains(fixture.home.to_str().unwrap()));
     assert!(!fixture.state.exists());
 
     let repo = fixture.repo("shared", "shared");
     fixture.set_profile("enterprise");
     fixture.set_repositories(&[repo.config()], &[repo.config()]);
-    assert!(!fixture.cli(["init"]).status.success());
+    assert!(fixture.init_error().contains("once across profiles"));
     assert!(!fixture.state.join("enterprise/runs.sqlite3").exists());
 }
 
@@ -570,19 +586,30 @@ fn init_and_status_reject_a_hard_linked_database() {
 #[cfg(unix)]
 #[test]
 fn init_rejects_unsafe_storage_without_touching_symlink_targets() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
 
     let fixture = Fixture::new();
-    assert!(!fixture.status(None).status.success());
-    assert!(!fixture.state.exists());
     let config_parent = fixture.config.parent().unwrap();
-    fs::set_permissions(config_parent, fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(!fixture.cli(["init"]).status.success());
+    for dir in [fixture.home.as_path(), config_parent, &fixture.config] {
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    let status = fixture.status(None);
+    assert!(!status.status.success());
+    assert!(text(&status.stderr).contains("Missing private directory"));
+    assert!(!fixture.state.exists());
+
+    fs::set_permissions(config_parent, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(
+        fixture
+            .init_error()
+            .contains("write access above private storage")
+    );
     fs::set_permissions(config_parent, fs::Permissions::from_mode(0o700)).unwrap();
 
-    fs::create_dir_all(fixture.state.parent().unwrap()).unwrap();
+    create_private_dirs(fixture.state.parent().unwrap());
     symlink(&fixture.config, &fixture.state).unwrap();
-    assert!(!fixture.cli(["init"]).status.success());
+    assert!(fixture.init_error().contains("symbolic links"));
     assert!(!fixture.config.join("enterprise").exists());
 }
 
