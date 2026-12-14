@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_yaml_ng::Value;
 
 use crate::checkout::{self, Target};
@@ -76,21 +75,36 @@ fn resolve_merges(value: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn parse<T: DeserializeOwned>(yaml: &str) -> Result<T> {
+fn parse_mapping(yaml: &str) -> Result<Value> {
     // Validate the entire mapping, including keys unused by this runner.
     let mut document: Value = serde_yaml_ng::from_str(yaml)?;
     ensure!(document.is_mapping(), "Expected a YAML mapping.");
     resolve_merges(&mut document)?;
+    Ok(document)
+}
+
+fn parse_preferences(yaml: &str) -> Result<Preferences> {
+    Ok(serde_yaml_ng::from_value(parse_mapping(yaml)?)?)
+}
+
+fn parse_registry(yaml: &str) -> Result<Registry> {
+    let document = parse_mapping(yaml)?;
+    // serde_yaml_ng would otherwise deserialise a YAML null as an empty Vec.
+    ensure!(
+        document["enterprise"].is_sequence() && document["experiment"].is_sequence(),
+        "Expected two repository lists."
+    );
     Ok(serde_yaml_ng::from_value(document)?)
 }
 
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
-        let Preferences { profile } = parse(&private::read_config(&config, "settings.yaml")?)
-            .context("Check settings.yaml and select enterprise or experiment.")?;
-        let registry: Registry = parse(&private::read_config(&config, "repositories.yaml")?)
-            .context("Provide enterprise and experiment lists in repositories.yaml.")?;
+        let Preferences { profile } =
+            parse_preferences(&private::read_config(&config, "settings.yaml")?)
+                .context("Check settings.yaml and select enterprise or experiment.")?;
+        let registry = parse_registry(&private::read_config(&config, "repositories.yaml")?)
+            .context("Provide enterprise and experiment lists in repositories.yaml. Use [] for an unused profile.")?;
 
         let mut paths = HashSet::new();
         let mut identities = HashSet::new();
@@ -166,15 +180,15 @@ mod tests {
     #[test]
     fn duplicate_keys_in_unused_settings_are_rejected() {
         let duplicate = "profile: enterprise\nexecutables:\n  codex: first\n  codex: second\n";
-        assert!(parse::<Preferences>(duplicate).is_err());
-        assert!(parse::<Preferences>("profile: enterprise\nexecutables: {}\n").is_ok());
+        assert!(parse_preferences(duplicate).is_err());
+        assert!(parse_preferences("profile: enterprise\nexecutables: {}\n").is_ok());
     }
 
     #[test]
     fn existing_yaml_merge_keys_resolve_before_validation() {
         let settings = "defaults: &defaults\n  profile: experiment\n<<: *defaults\n";
         assert!(matches!(
-            parse::<Preferences>(settings).unwrap().profile,
+            parse_preferences(settings).unwrap().profile,
             Profile::Experiment
         ));
     }
@@ -185,12 +199,12 @@ mod tests {
                         defaults: &defaults {<<: *base}\n\
                         <<: *defaults\n";
         assert!(matches!(
-            parse::<Preferences>(settings).unwrap().profile,
+            parse_preferences(settings).unwrap().profile,
             Profile::Enterprise
         ));
         let explicit = format!("{settings}profile: experiment\n");
         assert!(matches!(
-            parse::<Preferences>(&explicit).unwrap().profile,
+            parse_preferences(&explicit).unwrap().profile,
             Profile::Experiment
         ));
     }
@@ -202,7 +216,7 @@ mod tests {
                 "defaults: &defaults {{<<: {invalid}}}\n\
                  <<: [*defaults, {{profile: experiment}}]\n"
             );
-            assert!(parse::<Preferences>(&settings).is_err());
+            assert!(parse_preferences(&settings).is_err());
         }
     }
 }

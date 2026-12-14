@@ -426,10 +426,12 @@ an example is `'/home/example/work/example-service'`. On Windows, use
 Double any apostrophe inside a quoted path.
 Do not copy a drive letter into a WSL path or use shell variables in YAML.
 
-Use the same fields for a personal repository under `experiment`. Leave
-unused lists empty. Keep each repository in one profile, including other
-clones and worktrees of the same repository. Never register work repositories
-for experiments.
+Use the same fields for a personal repository under `experiment`. Include
+both profile lists. Write `[]` for an unused profile, as shown above.
+The runner rejects missing, blank or `null` lists even for the inactive
+profile. Keep each repository in one profile, including other clones and
+worktrees of the same repository. Never register work repositories for
+experiments.
 
 ## 6. Verify the setup
 

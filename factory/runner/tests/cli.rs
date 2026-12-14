@@ -457,6 +457,31 @@ fn status_is_safe_and_non_tty_review_or_pending_revision_is_refused() {
 }
 
 #[test]
+fn init_requires_lists_for_both_profiles_before_creating_state() {
+    let fixture = Fixture::new();
+    let registry = fixture.config.join("repositories.yaml");
+    for yaml in [
+        "enterprise:\nexperiment: []",
+        "enterprise: []\nexperiment: null",
+        "<<: {enterprise: ~, experiment: []}",
+        "enterprise: []\nexperiment: private_value",
+        "enterprise: {}\nexperiment: []",
+        "enterprise: []",
+    ] {
+        fixture.write_private(&registry, yaml);
+        let output = fixture.cli(["init"]);
+        assert!(!output.status.success(), "accepted {yaml:?}");
+        let error = text(&output.stderr);
+        assert!(error.contains("repositories.yaml"));
+        assert!(!error.contains("private_value"));
+        assert!(!fixture.state.exists());
+    }
+
+    fixture.write_private(&registry, "<<: {enterprise: [], experiment: []}");
+    fixture.init();
+}
+
+#[test]
 fn init_rejects_unknown_profile_duplicate_keys_and_cross_profile_reuse() {
     let fixture = Fixture::new();
     fixture.set_profile("unknown");
