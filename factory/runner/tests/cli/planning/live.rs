@@ -124,6 +124,94 @@ pub(super) fn implemented() -> (Fixture, Repo, String) {
 }
 
 #[test]
+fn stop_during_patch_preview_prevents_staging() {
+    stop_during_git("--numstat", true);
+}
+
+#[test]
+fn stop_during_the_git_write_cannot_replace_the_staged_result() {
+    stop_during_git("--index", false);
+}
+
+fn stop_during_git(pause_at: &str, can_stop: bool) {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    let id = approved(&fixture, &repo);
+    prepare(&fixture, &id);
+    let paths = fixture.env[OsStr::new("PATH")].clone();
+    let git = std::env::split_paths(&paths)
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let wrapper = fixture.home.join("git");
+    fixture.write_private(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = "--check" ]; then break; fi
+    if [ "$arg" = "$PAUSE_AT" ]; then
+        touch "$HOME/git-ready"
+        i=0
+        while [ ! -f "$HOME/git-release" ]; do
+            [ "$i" -lt 400 ] || exit 98
+            sleep 0.05
+            i=$((i + 1))
+        done
+    fi
+done
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.env.insert("REAL_GIT".into(), git.into());
+    fixture.env.insert("PAUSE_AT".into(), pause_at.into());
+    let worker = fixture
+        .command()
+        .args(["implement", &id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fixture.home.join("git-ready").exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Git did not reach {pause_at}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut stop = Terminal::open(&fixture, "review-change", &id);
+    stop.send(b"stop\n");
+    assert_eq!(stop.wait().success(), can_stop, "{}", text(&stop.output));
+    fs::write(fixture.home.join("git-release"), "").unwrap();
+    let result = worker.wait_with_output().unwrap();
+    assert_eq!(
+        result.status.success(),
+        !can_stop,
+        "{}",
+        text(&result.stderr)
+    );
+    assert_no_private(&fixture, &result);
+    let summary = fixture.cli(["resume", &id]);
+    assert!(summary.status.success());
+    if !can_stop {
+        assert!(text(&stop.output).contains("worktree is locked"));
+        assert!(text(&summary.stdout).contains("staged, awaiting verification"));
+        assert_staged(&fixture, &repo, &id);
+        return;
+    }
+    let tree = fixture.worktree(&repo, &id);
+    assert!(!tree.join("implementation.txt").exists());
+    assert!(
+        fixture
+            .git_output(&tree, &["status", "--porcelain"])
+            .is_empty()
+    );
+    assert!(text(&summary.stdout).contains("live change stopped"));
+}
+
+#[test]
 fn codex_returns_a_patch_that_is_staged_only_in_the_reviewed_worktree() {
     let (fixture, repo, id) = implemented();
     assert_staged(&fixture, &repo, &id);

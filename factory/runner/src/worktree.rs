@@ -327,6 +327,11 @@ pub struct Prepared {
 }
 
 impl Prepared {
+    pub fn lock(&self) -> Result<fs::File> {
+        let parent = self.path.parent().context("Missing worktree parent.")?;
+        private::lock_worktree_parent(parent)
+    }
+
     pub fn summary(&self, plan: &Plan) -> String {
         // Only the generated retry name is public. The source basename is private.
         if self.path.file_name() != Path::new(&plan.target.path).file_name()

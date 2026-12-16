@@ -236,7 +236,11 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
             _ => Stage::Stopped,
         },
     };
+    let _lock;
     if matches!(change.stage, Stage::Stopped | Stage::StoppedRevision(_)) {
+        // A concurrent implementation must finish staging and recording
+        // its result before this decision can validate the saved patch.
+        _lock = tree.lock()?;
         // Stop keeps the saved result and performs no checkout or worker action.
         // Still recheck the selected profile, linked patch and exact saved review.
         let current = Settings::load()?;

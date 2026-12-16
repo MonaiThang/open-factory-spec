@@ -251,7 +251,13 @@ fn proposed_files(stats: &str) -> Result<BTreeSet<String>> {
     Ok(files)
 }
 
-pub fn apply(path: &Path, patch: &str) -> Result<String> {
+pub struct Preview<'a> {
+    path: &'a Path,
+    patch: &'a str,
+    expected: String,
+}
+
+pub fn preview<'a>(path: &'a Path, patch: &'a str) -> Result<Preview<'a>> {
     validate_text(patch)?;
     ensure!(
         patch.starts_with("diff --git ") && patch.ends_with('\n'),
@@ -321,13 +327,23 @@ pub fn apply(path: &Path, patch: &str) -> Result<String> {
         "The proposed change leaves no staged diff."
     );
 
-    git_apply(&mut worktree_command(path)?, &["--index"], patch)?;
-    let actual = snapshot(path)?;
-    ensure!(
-        actual == expected,
-        "The staged diff differs from the patch preview."
-    );
-    Ok(actual)
+    Ok(Preview {
+        path,
+        patch,
+        expected,
+    })
+}
+
+impl Preview<'_> {
+    pub fn stage(self) -> Result<String> {
+        git_apply(&mut worktree_command(self.path)?, &["--index"], self.patch)?;
+        let actual = snapshot(self.path)?;
+        ensure!(
+            actual == self.expected,
+            "The staged diff differs from the patch preview."
+        );
+        Ok(actual)
+    }
 }
 
 #[cfg(test)]
@@ -335,6 +351,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    fn apply(path: &Path, patch: &str) -> Result<String> {
+        preview(path, patch)?.stage()
+    }
 
     const ADD: &str = "diff --git a/new.txt b/new.txt\n\
                           new file mode 100644\n\

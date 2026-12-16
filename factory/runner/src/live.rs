@@ -154,7 +154,14 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         proposed.push('\n');
     }
     unchanged(settings, store, plan, &tree, &active)?;
-    result.patch = patch::apply(&tree.path, &proposed)
+    let preview = patch::preview(&tree.path, &proposed)
+        .context("Cannot stage the proposed change. Inspect the retained worktree.")?;
+    // The owner can stop the run during preview. Serialise the final
+    // recheck, Git write and saved result with the stop decision.
+    let _lock = tree.lock()?;
+    unchanged(settings, store, plan, &tree, &active)?;
+    result.patch = preview
+        .stage()
         .context("Cannot stage the proposed change. Inspect the retained worktree.")?;
     ensure!(
         !result.patch.is_empty() && result.patch != before.patch,

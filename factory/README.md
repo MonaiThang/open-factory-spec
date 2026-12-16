@@ -340,6 +340,12 @@ It rejects binary files, symlinks, submodules and file mode changes.
 
 SQLite records the attempt before dispatch and binds the resulting staged
 diff to this plan and checkout. A repeated command cannot replay an attempt.
+You can stop the run with `review-change RUN-ID` while the runner previews
+the patch. Once staging begins, the worktree stays locked until the runner
+records the result. If a stop reports a lock, inspect `resume RUN-ID`
+before reopening the decision. A revision that would undo the entire
+staged change is rejected during preview and leaves the prior patch intact.
+
 If a tool stops unexpectedly, inspect the retained checkout before starting
 a new run. Use `status` for a summary and `resume` to compare the worktree
 with saved evidence. Never mix live changes and rehearsals on one run.

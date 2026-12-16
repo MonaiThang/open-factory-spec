@@ -316,7 +316,7 @@ pub fn lock_worktree_parent(path: &Path) -> Result<fs::File> {
     let file = options.open(&lock).context("Cannot open worktree lock.")?;
     check_location(&lock)?;
     file.try_lock()
-        .context("Worktree preparation is locked. Check resume before retrying.")?;
+        .context("The worktree is locked. Check resume before retrying.")?;
     Ok(file)
 }
 
