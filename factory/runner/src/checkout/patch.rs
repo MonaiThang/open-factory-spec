@@ -10,7 +10,7 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 
 use super::{
     check_index, git, git_command, run_git, run_git_with_limit, run_git_with_reader,
-    worktree_command,
+    status_command, worktree_command,
 };
 
 const MAX_PATCH: usize = 64 * 1024;
@@ -63,27 +63,7 @@ fn check_worktree(path: &Path) -> Result<()> {
         TIMEOUT,
         move |stdout| check_index(&root, BufReader::new(stdout)),
     )?;
-    let mut command = worktree_command(path)?;
-    #[cfg(unix)]
-    command.args(["-c", "core.fileMode=true"]);
-    let status = run_git(
-        command.args([
-            "-c",
-            "core.trustctime=true",
-            "-c",
-            "core.checkStat=default",
-            "-c",
-            "core.untrackedCache=false",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules=none",
-            "--untracked-files=normal",
-            "--ignored",
-        ]),
-        TIMEOUT,
-    )?;
+    let status = run_git(&mut status_command(path)?, TIMEOUT)?;
     ensure!(
         status
             .split_terminator('\0')

@@ -312,17 +312,30 @@ fn check_index(root: &Path, entries: impl BufRead) -> Result<()> {
     read_git_records(entries, |entry| check_index_entry(root, entry))
 }
 
+fn status_command(path: &Path) -> Result<Command> {
+    let mut command = worktree_command(path)?;
+    #[cfg(unix)]
+    command.args(["-c", "core.fileMode=true"]);
+    command.args([
+        "-c",
+        "core.trustctime=true",
+        "-c",
+        "core.checkStat=default",
+        "-c",
+        "core.untrackedCache=false",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=none",
+        "--untracked-files=normal",
+        "--ignored",
+    ]);
+    Ok(command)
+}
+
 pub fn check_clean(path: &Path) -> Result<()> {
-    let status = run_git(
-        worktree_command(path)?.args([
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=normal",
-            "--ignored",
-        ]),
-        Duration::from_secs(60),
-    )?;
+    let status = run_git(&mut status_command(path)?, Duration::from_secs(60))?;
     ensure!(
         status.is_empty(),
         "The worktree has local changes. Inspect it before continuing."

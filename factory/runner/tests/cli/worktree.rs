@@ -215,6 +215,81 @@ fn configured_ignore_stat_cannot_hide_edits_in_a_new_worktree() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn configured_filemode_cannot_hide_executable_bit_changes() {
+    let (fixture, repo) = tracked_checkout();
+    fixture.git(&repo.path, &["config", "core.fileMode", "false"]);
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    assert!(fixture.cli(["prepare", &id]).status.success());
+    let file = tree.join("notes.txt");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        fixture
+            .git_output(&tree, &["status", "--porcelain"])
+            .is_empty()
+    );
+
+    for command in ["resume", "prepare", "simulate"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            !result.status.success(),
+            "{command}: {}",
+            text(&result.stdout)
+        );
+        assert!(text(&result.stderr).contains("local changes"));
+    }
+    assert_eq!(
+        fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fixture.git_output(&repo.path, &["config", "core.fileMode"]),
+        "false"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_stat_options_cannot_hide_same_size_edits() {
+    let (fixture, repo) = tracked_checkout();
+    fixture.git(&repo.path, &["config", "core.trustctime", "false"]);
+    fixture.git(&repo.path, &["config", "core.checkStat", "minimal"]);
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    assert!(fixture.cli(["prepare", &id]).status.success());
+    let file = tree.join("notes.txt");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+    fs::File::open(&file).unwrap().set_modified(old).unwrap();
+    fixture.git(&tree, &["update-index", "--refresh"]);
+    assert!(
+        fixture
+            .git_output(&tree, &["status", "--porcelain"])
+            .is_empty()
+    );
+    // Some Git builds compare ctime only to whole-second precision.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    fs::write(&file, "tampered").unwrap();
+    fs::File::open(&file).unwrap().set_modified(old).unwrap();
+    assert!(
+        fixture
+            .git_output(&tree, &["status", "--porcelain"])
+            .is_empty()
+    );
+
+    for command in ["resume", "prepare", "simulate"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            !result.status.success(),
+            "{command}: {}",
+            text(&result.stdout)
+        );
+        assert!(text(&result.stderr).contains("local changes"));
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), "tampered");
+}
+
 #[test]
 fn preparing_from_a_sparse_checkout_leaves_the_source_sparse() {
     let (fixture, repo) = tracked_checkout();
