@@ -1,4 +1,4 @@
-//! The simulator chooses candidates. Inputs can only describe their outcomes.
+//! Retry policy shared by live planning and the simulated workflow.
 
 use std::collections::BTreeSet;
 
@@ -32,12 +32,12 @@ impl Outcome {
         )
     }
 
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         self.to_possible_value().unwrap().get_name().to_owned()
     }
 }
 
-fn retry_policy() -> Result<Vec<Outcome>> {
+pub fn retry_policy() -> Result<Vec<Outcome>> {
     let factory = parse_yaml_mapping(include_str!("../../factory.yaml"))?;
     let policy = &factory["x-local"]["failover"];
     let reasons: Vec<Outcome> = serde_yaml_ng::from_value(policy["retryOn"].clone())?;
@@ -80,13 +80,13 @@ impl Candidate {
 
 // Bundle the public profiles in the standalone binary. These synthetic model
 // slots never identify an actual provider model or authorise a live call.
-fn candidates(profile: Profile, review: bool) -> Result<Vec<Candidate>> {
+fn candidates(profile: Profile, role: &str) -> Result<Vec<Candidate>> {
     let yaml = match profile {
         Profile::Enterprise => include_str!("../../profiles/enterprise.yaml"),
         Profile::Experiment => include_str!("../../profiles/experiment.yaml"),
     };
     let settings = parse_yaml_mapping(yaml).context("Invalid simulation profile.")?;
-    if review {
+    if role == "reviewer" {
         let expected = match profile {
             Profile::Enterprise => "different-tool",
             Profile::Experiment => "fresh-session",
@@ -96,7 +96,6 @@ fn candidates(profile: Profile, review: bool) -> Result<Vec<Candidate>> {
             "Unsupported review policy."
         );
     }
-    let role = if review { "reviewer" } else { "implementer" };
     let route = settings["routes"][role]
         .as_sequence()
         .context("Missing simulation route.")?;
@@ -136,7 +135,7 @@ pub struct Dispatch(Vec<Attempt>);
 
 impl Dispatch {
     pub fn simulate(profile: Profile, outcomes: &[Outcome]) -> Result<Self> {
-        Self::try_candidates(profile, candidates(profile, false)?, outcomes)
+        Self::try_candidates(profile, candidates(profile, "implementer")?, outcomes)
     }
 
     pub fn review(
@@ -144,7 +143,7 @@ impl Dispatch {
         contributors: &Contributors,
         outcomes: &[Outcome],
     ) -> Result<Self> {
-        let eligible: Vec<_> = candidates(profile, true)?
+        let eligible: Vec<_> = candidates(profile, "reviewer")?
             .into_iter()
             .filter(|candidate| {
                 !contributors.unknown

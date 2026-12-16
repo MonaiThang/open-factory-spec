@@ -127,6 +127,7 @@ pub(super) fn current(
     plan: &Plan,
     tree: &Prepared,
 ) -> Result<Report> {
+    super::require_active(db, plan.id)?;
     let valid: bool = db
         .query_row(
             "SELECT EXISTS(

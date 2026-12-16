@@ -23,7 +23,30 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     profile TEXT NOT NULL
 );
 
--- A reservation precedes Git. Only a verified linked checkout has a git_dir.
+-- Record live intake before Git or the CLI starts. A request is never an
+-- approvable plan. Only a successful attempt gets a matching plans row.
+CREATE TABLE IF NOT EXISTS planning_attempts (
+    run_id TEXT NOT NULL PRIMARY KEY,
+    profile TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    checkout TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    base TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Preserve the primary attempt. At most one switch is allowed for this run,
+-- recorded before sending the request to the second planner.
+CREATE TABLE IF NOT EXISTS planning_fallbacks (
+    run_id TEXT NOT NULL PRIMARY KEY REFERENCES planning_attempts(run_id),
+    tool TEXT NOT NULL CHECK (tool='claude-code'),
+    reason TEXT NOT NULL CHECK (reason IN ('unavailable', 'transient-error')),
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Live intake saves a verified checkout with its pending plan. Manual
+-- workflows reserve one after approval, before Git populates the directory.
 CREATE TABLE IF NOT EXISTS worktrees (
     run_id TEXT NOT NULL PRIMARY KEY REFERENCES workflow_runs(run_id),
     profile TEXT NOT NULL,
@@ -33,6 +56,34 @@ CREATE TABLE IF NOT EXISTS worktrees (
     base TEXT NOT NULL,
     path TEXT NOT NULL,
     git_dir TEXT,
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
+-- A revision request can dispatch its planners once. Saving the replacement,
+-- advancing the registration and recording the saved digest commit together.
+CREATE TABLE IF NOT EXISTS revision_attempts (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    profile TEXT NOT NULL CHECK (profile='enterprise'),
+    tool TEXT NOT NULL CHECK (tool='codex'),
+    request_sha256 TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    fallback_reason TEXT CHECK (fallback_reason IN ('unavailable', 'transient-error')),
+    fallback_at TEXT CHECK ((fallback_reason IS NULL) = (fallback_at IS NULL)),
+    saved_digest TEXT,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
+-- Each live result is bound to its plan approval, registered worktree
+-- and the previous live revision. Never mix live and simulated evidence.
+CREATE TABLE IF NOT EXISTS live_changes (
+    run_id TEXT NOT NULL REFERENCES worktrees(run_id),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 

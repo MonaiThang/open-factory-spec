@@ -27,10 +27,13 @@ impl Profile {
     }
 }
 
-// Other settings belong to the future CLI adapters.
 #[derive(Deserialize)]
 struct Preferences {
+    #[serde(default, rename = "rovoBillingCloudId")]
+    rovo_billing_cloud_id: serde_yaml_ng::Value,
     profile: Profile,
+    #[serde(default)]
+    executables: serde_yaml_ng::Value,
 }
 
 #[derive(Deserialize)]
@@ -50,8 +53,10 @@ struct Registration {
 }
 
 pub struct Settings {
+    rovo_billing_cloud_id: serde_yaml_ng::Value,
     pub profile: Profile,
     pub state: PathBuf,
+    executables: serde_yaml_ng::Value,
     checkouts: HashMap<PathBuf, String>,
 }
 
@@ -119,9 +124,12 @@ fn matches_legacy_unc(current: &Target, saved: &Target) -> bool {
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
-        let Preferences { profile } =
-            parse_preferences(&private::read_config(&config, "settings.yaml")?)
-                .context("Check settings.yaml and select enterprise or experiment.")?;
+        let Preferences {
+            rovo_billing_cloud_id,
+            profile,
+            executables,
+        } = parse_preferences(&private::read_config(&config, "settings.yaml")?)
+            .context("Check settings.yaml and select enterprise or experiment.")?;
         let registry = parse_registry(&private::read_config(&config, "repositories.yaml")?)
             .context("Provide enterprise and experiment lists in repositories.yaml. Use [] for an unused profile.")?;
 
@@ -176,10 +184,92 @@ impl Settings {
             }
         }
         Ok(Self {
+            rovo_billing_cloud_id,
             profile,
             state,
+            executables,
             checkouts,
         })
+    }
+
+    // Validate only when research is requested. Never silently charge a
+    // different site because the shell and private settings disagree.
+    pub fn rovo_billing_cloud_id(&self) -> Result<Option<uuid::Uuid>> {
+        let parse = |text: &str| {
+            uuid::Uuid::try_parse(text)
+                .ok()
+                .filter(|id| !id.is_nil())
+                .context("Use a valid cloud ID for Rovo billing.")
+        };
+        let configured = match &self.rovo_billing_cloud_id {
+            serde_yaml_ng::Value::Null => None,
+            serde_yaml_ng::Value::String(value) => Some(parse(value)?),
+            _ => anyhow::bail!("Check rovoBillingCloudId in settings.yaml."),
+        };
+        let inherited = std::env::var_os("BILLING_CLOUD_ID")
+            .map(|value| parse(value.to_str().context("Check BILLING_CLOUD_ID.")?))
+            .transpose()?;
+        ensure!(
+            configured.is_none() || inherited.is_none() || configured == inherited,
+            "BILLING_CLOUD_ID conflicts with rovoBillingCloudId in settings.yaml."
+        );
+        Ok(configured.or(inherited))
+    }
+
+    // Resolve the CLI before changing directories. A broken private override
+    // must never silently switch the recipient of a private request.
+    pub fn planner_executable(&self, name: &str) -> Result<Option<PathBuf>> {
+        ensure!(
+            self.profile == Profile::Enterprise,
+            "Live planning requires the enterprise profile."
+        );
+        ensure!(
+            self.executables.is_null() || self.executables.is_mapping(),
+            "Check executables in settings.yaml."
+        );
+        let program = if let Some(value) = self.executables.get(name) {
+            let path = Path::new(
+                value
+                    .as_str()
+                    .with_context(|| format!("Check executables.{name} in settings.yaml."))?,
+            );
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "Set executables.{name} to the absolute path of the CLI."
+            );
+            path.to_path_buf()
+        } else {
+            let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            let mut found = None;
+            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let path = dir.join(&filename);
+                // Only confirmed absence permits fallback. An inaccessible
+                // executable or a broken link needs the owner's attention.
+                match path.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Ok(_) if path.is_file() => {
+                        found = Some(path);
+                        break;
+                    }
+                    _ => anyhow::bail!("Cannot verify {name} on PATH. Check executables.{name}."),
+                }
+            }
+            let Some(path) = found else { return Ok(None) };
+            path
+        };
+        #[cfg(windows)]
+        ensure!(
+            program
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+            "Use the native {name} executable on Windows."
+        );
+        dunce::canonicalize(program)
+            .map(Some)
+            .with_context(|| format!("Cannot resolve the {name} executable."))
     }
 
     pub fn verify_all(&self) -> Result<usize> {

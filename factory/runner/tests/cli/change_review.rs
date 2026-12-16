@@ -612,6 +612,11 @@ fn revision_request_requires_a_new_plan_approval_and_resimulation() {
     assert!(plan_review.wait().success());
     let prepared = fixture.cli(["prepare", &id]);
     assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    let next = text(&resumed.stdout);
+    assert!(next.contains(&format!("simulate {id}")), "{next}");
+    assert!(!next.contains(&format!("implement {id}")), "{next}");
     let simulated = simulate(&fixture, &id);
     assert!(simulated.status.success(), "{}", text(&simulated.stderr));
     assert!(text(&simulated.stdout).contains("Simulated contributors  claude-code"));
