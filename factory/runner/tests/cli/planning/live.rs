@@ -304,7 +304,7 @@ fn saved_patch_identity_is_independent_of_git_abbreviations() {
 }
 
 #[test]
-fn checkout_drift_blocks_resume_and_never_redispatches() {
+fn source_drift_allows_only_inspection_and_worktree_drift_blocks_resume() {
     for drift in ["source", "worktree"] {
         let (fixture, repo, id) = implemented();
         if drift == "source" {
@@ -317,11 +317,14 @@ fn checkout_drift_blocks_resume_and_never_redispatches() {
             .unwrap();
         }
         let resumed = fixture.cli(["resume", &id]);
-        assert!(
-            !resumed.status.success(),
-            "{drift}: {}",
-            text(&resumed.stdout)
-        );
+        if drift == "source" {
+            assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+            let summary = text(&resumed.stdout);
+            assert!(summary.contains("Historical live review"));
+            assert!(summary.contains("staged, awaiting verification"));
+        } else {
+            assert!(!resumed.status.success(), "{}", text(&resumed.stdout));
+        }
         assert_no_private(&fixture, &resumed);
         let replay = implement(&fixture, &id);
         assert!(!replay.status.success());
