@@ -408,10 +408,14 @@ Keep secrets out of the arguments. For example, a Unix project might use
   argv: ['./gradlew', 'check']
 ```
 
-Use `factory verify RUN-ID --checks "CHECKS-FILE"`. On Windows, replace
+Use `factory verify RUN-ID --checks "CHECKS-FILE"`. The runner resolves
+relative program paths such as `scripts/check` from the exported checkout.
+Bare names such as `cargo` use the system search path. On Windows, replace
 Unix commands such as `./gradlew` with the project's approved Windows
-commands. The runner captures a Git tree and checks its complete diff
-against the saved patch. Each check runs in a fresh export of that same
+commands, such as `'.\gradlew.bat'` in YAML.
+
+The runner captures a Git tree and checks its complete diff against
+the saved patch. Each check runs in a fresh export of that same
 tree without Git metadata or earlier build outputs. Use self-contained
 commands. Checks needing a Git checkout, submodules or locally installed
 project dependencies may fail. SQLite

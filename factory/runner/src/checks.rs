@@ -204,20 +204,25 @@ fn resume_check(_: &std::process::Child) -> bool {
     true
 }
 
+fn executable_path(root: &Path, program: &str) -> std::path::PathBuf {
+    // Command::current_dir does not portably resolve relative executables.
+    // Leave bare names on PATH and resolve explicit paths from the export.
+    if Path::new(program).is_relative() && program.contains(std::path::is_separator) {
+        root.join(program)
+    } else {
+        program.into()
+    }
+}
+
 fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evidence> {
     let Some((program, args)) = check.argv.split_first() else {
         return Ok(evidence(check, None, "Check could not start."));
     };
-    let root = match path.canonicalize() {
+    let root = match dunce::canonicalize(path) {
         Ok(root) => root,
         Err(_) => return Ok(evidence(check, None, "Check could not start.")),
     };
-    let executable = if program.starts_with("./") {
-        root.join(program)
-    } else {
-        program.into()
-    };
-    let mut command = Command::new(executable);
+    let mut command = Command::new(executable_path(&root, program));
     command
         .args(args)
         .current_dir(root)
@@ -391,6 +396,32 @@ mod tests {
                 .unwrap()
                 .passed()
         );
+    }
+
+    #[test]
+    fn resolves_explicit_program_paths_before_changing_the_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(executable_path(root, "cargo"), Path::new("cargo"));
+        let absolute = root.join("external").join("test");
+        assert_eq!(executable_path(root, absolute.to_str().unwrap()), absolute);
+        assert_eq!(
+            executable_path(root, "scripts/check"),
+            root.join("scripts/check")
+        );
+        #[cfg(windows)]
+        for relative in [r".\gradlew.bat", r"scripts\check.exe"] {
+            assert_eq!(executable_path(root, relative), root.join(relative));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runs_windows_wrapper_from_the_export() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("gradlew.bat"), "@exit /b 0\r\n").unwrap();
+        let result = run(dir.path(), &check("test", &[r".\gradlew.bat"])).unwrap();
+        assert!(result.passed(), "{result:?}");
     }
 
     #[cfg(unix)]
