@@ -44,6 +44,34 @@ fn revising_a_replacement_plan_keeps_the_existing_staged_diff() {
 }
 
 #[test]
+fn a_failed_revision_does_not_credit_the_tool_for_an_inherited_patch() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+    assert!(fixture.cli(["revise", &id, "--agent"]).status.success());
+    let mut approval = Terminal::review(&fixture, &id);
+    approval.send(b"approve\n");
+    assert!(approval.wait().success());
+
+    // The Claude stand-in returns prose instead of a patch for this revision.
+    let failed = fixture.cli(["implement", &id]);
+    assert!(!failed.status.success());
+    assert_original_patch(&fixture, &repo, &id);
+    let mut stop = Terminal::open(&fixture, "review-change", &id);
+    stop.send(b"stop\n");
+    assert!(stop.wait().success());
+    let mut saved = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(saved.wait().success());
+    for transcript in [&stop.output, &saved.output] {
+        let output = text(transcript);
+        assert!(output.lines().any(|line| line == "codex"));
+        assert!(!output.lines().any(|line| line == "claude-code"));
+    }
+}
+
+#[test]
 fn a_second_contributor_cannot_review_the_revised_change() {
     let (mut fixture, repo, id) = super::verification::verified();
     reviewer(&mut fixture, "success");

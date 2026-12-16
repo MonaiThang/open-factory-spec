@@ -210,9 +210,11 @@ pub(super) fn history(
         let change: Change =
             serde_json::from_str(&body).context("Invalid saved implementation.")?;
         history.tip = sha;
-        history.patch.clone_from(&change.patch);
-        if !change.patch.is_empty() {
+        // An interrupted attempt inherits the previous cumulative patch.
+        // Only a tool that changed it contributed to the result.
+        if change.patch != history.patch {
             history.contributors.insert(change.tool);
+            history.patch.clone_from(&change.patch);
         }
         if number == plan.revision {
             history.current = Some(change);
