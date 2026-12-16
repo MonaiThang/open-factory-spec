@@ -733,12 +733,16 @@ to the owner.
 ### Run the command on Windows
 
 From the factory repository root, build the standalone executable in
-PowerShell. Keep its absolute path for use in the same terminal.
+PowerShell. Select the host platform and output directory explicitly so
+custom Cargo settings cannot select an older binary. Keep the resulting
+absolute path for use in the same terminal.
 
 ```powershell
-cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target-dir factory/runner/target
+$rustTarget = (rustc -vV | Select-String '^host: (.+)$').Matches[0].Groups[1].Value
+if ($LASTEXITCODE -ne 0 -or -not $rustTarget) { throw 'Cannot identify the Rust host' }
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target $rustTarget --target-dir factory/runner/target
 if ($LASTEXITCODE -ne 0) { throw 'Factory build failed' }
-$factory = (Resolve-Path -LiteralPath '.\factory\runner\target\release\factory.exe').Path
+$factory = (Resolve-Path -LiteralPath ".\factory\runner\target\$rustTarget\release\factory.exe" -ErrorAction Stop).Path
 & $factory status
 ```
 
@@ -754,10 +758,13 @@ already uses that name, confirm which installation to keep before replacing
 anything. From the factory repository root, for a fresh installation run
 
 ```sh
-cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target-dir factory/runner/target &&
+rust_target=$(rustc -vV | sed -n 's/^host: //p')
+binary="factory/runner/target/$rust_target/release/factory"
+test -n "$rust_target" &&
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target "$rust_target" --target-dir factory/runner/target &&
 mkdir -p "$HOME/.local/bin" &&
-install -m 700 factory/runner/target/release/factory "$HOME/.local/bin/factory" &&
-cmp factory/runner/target/release/factory "$HOME/.local/bin/factory"
+install -m 700 "$binary" "$HOME/.local/bin/factory" &&
+cmp "$binary" "$HOME/.local/bin/factory"
 ```
 
 In a fresh terminal, check `command -v factory` and run `factory status`

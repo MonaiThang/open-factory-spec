@@ -636,9 +636,13 @@ SQLite installation.
 cargo build --locked --release --manifest-path factory/runner/Cargo.toml
 ```
 
-With the default Cargo target directory, run
+With Cargo's default target and output directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
+If Cargo uses a custom target or output directory, use the explicit
+[Windows build](SETUP.md#run-the-command-on-windows) or
+[Unix build](SETUP.md#make-the-command-available-across-checkouts-on-macos-and-linux)
+to locate the new executable.
 Run the executable with `--help` for all commands. Before live use,
 [verify the tools](SETUP.md#4-check-the-requested-tools) for your profile.
 
