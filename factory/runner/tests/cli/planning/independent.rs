@@ -224,7 +224,7 @@ fn failed_verification_requires_revision_or_stopping_the_review() {
     let mut review = open_review(&fixture, &id);
     let prompt = text(&review.output);
     assert!(prompt.contains(REVIEW), "{prompt}");
-    assert!(prompt.contains("exit Some(7)"), "{prompt}");
+    assert!(prompt.contains("exit 7"), "{prompt}");
     review.send(b"approve\n");
     assert!(!review.wait().success());
     assert_eq!(calls(&fixture), format!("{before}call\n"));
