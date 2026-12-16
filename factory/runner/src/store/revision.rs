@@ -20,8 +20,8 @@ pub(super) fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Re
         "The specialist selection changed."
     );
     ensure!(
-        profile == Profile::Enterprise && plan.workflow,
-        "Agent-assisted revision requires an enterprise workflow."
+        plan.workflow && (profile == Profile::Enterprise || plan.specialist.is_none()),
+        "The worker requires a workflow in the correct profile."
     );
     ensure!(
         matches!(plan.state.as_str(), "revision_requested" | "approved")
@@ -204,6 +204,29 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open revision planning storage.")?;
+        // Old experiment databases have an unused enterprise-only table.
+        // Retain it intact and refuse to migrate unexpected rows.
+        if self.profile == Profile::Experiment && has_table(&tx, "revision_attempts")? {
+            let sql: String = tx.query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='revision_attempts'",
+                [],
+                |r| r.get(0),
+            )?;
+            if !sql.contains("'opencode'") {
+                let empty: bool = tx.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM revision_attempts)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                ensure!(
+                    empty,
+                    "Unexpected legacy experiment revisions. Check the database."
+                );
+                tx.execute_batch(
+                    "ALTER TABLE revision_attempts RENAME TO legacy_enterprise_revisions",
+                )?;
+            }
+        }
         tx.execute_batch(include_str!("../schema.sql"))
             .context("Cannot initialise revision planning storage.")?;
         let attempt = request(&tx, self.profile, plan, tree)?;
@@ -220,11 +243,16 @@ impl Store {
         insert_one(
             &tx,
             "INSERT INTO revision_attempts (run_id, revision, profile, tool, request_sha256)
-             VALUES (?, ?, ?, 'codex', ?)",
+             VALUES (?, ?, ?, ?, ?)",
             params![
                 plan.id.to_string(),
                 plan.revision,
                 self.profile.name(),
+                if self.profile == Profile::Experiment {
+                    "opencode"
+                } else {
+                    "codex"
+                },
                 attempt.fingerprint
             ],
         )
@@ -315,7 +343,8 @@ pub(super) fn check(
     let valid: bool = db.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM revision_attempts WHERE run_id=? AND revision=? AND profile=?
-               AND request_sha256=? AND tool='codex' AND fallback_reason IS ? AND saved_digest IS NULL
+               AND request_sha256=? AND ((profile='enterprise' AND tool='codex') OR (profile='experiment' AND tool='opencode' AND fallback_reason IS NULL))
+               AND fallback_reason IS ? AND saved_digest IS NULL
          )",
         params![
             plan.id.to_string(),
@@ -357,9 +386,15 @@ pub(super) fn save(
     Ok(())
 }
 
-pub(super) fn summary(predecessor: i64, fallback: Option<&str>, saved: bool) -> Result<String> {
+pub(super) fn summary(
+    profile: Profile,
+    predecessor: i64,
+    fallback: Option<&str>,
+    saved: bool,
+) -> Result<String> {
     let mut line = match fallback {
         Some(reason) => fallback_summary("revision planning", reason)?,
+        None if profile == Profile::Experiment => "  revision planning  opencode".to_owned(),
         None => "  revision planning  codex".to_owned(),
     };
     let outcome = if saved { "plan saved" } else { "no plan saved" };
@@ -388,7 +423,12 @@ pub(super) fn append_status(
             row.get::<_, bool>(3)?,
             "The saved revision plan is missing."
         );
-        output.push_str(&summary(row.get(0)?, reason.as_deref(), row.get(2)?)?);
+        output.push_str(&summary(
+            profile,
+            row.get(0)?,
+            reason.as_deref(),
+            row.get(2)?,
+        )?);
     }
     Ok(())
 }
@@ -402,9 +442,13 @@ mod tests {
     use crate::store::Decision;
 
     fn workflow(decision: Decision) -> (Store, Plan, Prepared) {
+        workflow_in(Profile::Enterprise, decision)
+    }
+
+    fn workflow_in(profile: Profile, decision: Decision) -> (Store, Plan, Prepared) {
         let mut store = Store {
             db: Connection::open_in_memory().unwrap(),
-            profile: Profile::Enterprise,
+            profile,
         };
         store
             .db
@@ -437,6 +481,157 @@ mod tests {
             .finish_worktree(&plan, &tree.path, &tree.git_dir)
             .unwrap();
         (store, plan, tree)
+    }
+
+    fn legacy_revision_attempts(store: &Store) {
+        store
+            .db
+            .execute_batch(
+                "DROP TABLE revision_attempts;
+                 CREATE TABLE revision_attempts (
+                     run_id TEXT NOT NULL,
+                     revision INTEGER NOT NULL,
+                     profile TEXT NOT NULL CHECK (profile='enterprise'),
+                     tool TEXT NOT NULL CHECK (tool='codex'),
+                     request_sha256 TEXT NOT NULL,
+                     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                     fallback_reason TEXT CHECK (fallback_reason IN ('unavailable', 'transient-error')),
+                     fallback_at TEXT CHECK ((fallback_reason IS NULL) = (fallback_at IS NULL)),
+                     saved_digest TEXT,
+                     PRIMARY KEY (run_id, revision),
+                     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+                 );",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn legacy_experiment_empty_revision_table_migrates_atomically() {
+        let (mut store, plan, tree) =
+            workflow_in(Profile::Experiment, Decision::Revise("Add tests".into()));
+        legacy_revision_attempts(&store);
+        let original_schema: String = store
+            .db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='revision_attempts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        // A stale request fails after the migration starts; both DDL and the
+        // attempt must roll back together.
+        store
+            .db
+            .execute("UPDATE plans SET feedback='Changed feedback'", [])
+            .unwrap();
+        assert!(store.begin_revision(&plan, &tree).is_err());
+        assert!(!has_table(&store.db, "legacy_enterprise_revisions").unwrap());
+        let schema_after_failure: String = store
+            .db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='revision_attempts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(schema_after_failure, original_schema);
+        store
+            .db
+            .execute("UPDATE plans SET feedback='Add tests'", [])
+            .unwrap();
+
+        let attempt = store.begin_revision(&plan, &tree).unwrap();
+        assert!(has_table(&store.db, "legacy_enterprise_revisions").unwrap());
+        let (profile, tool, fingerprint): (String, String, String) = store
+            .db
+            .query_row(
+                "SELECT profile, tool, request_sha256 FROM revision_attempts WHERE run_id=?",
+                [plan.id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (profile.as_str(), tool.as_str()),
+            ("experiment", "opencode")
+        );
+        assert_eq!(fingerprint, attempt.fingerprint);
+        let old_rows: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM legacy_enterprise_revisions",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_rows, 0);
+        store.check_revision(&plan, &tree, &attempt, None).unwrap();
+        store
+            .submit_revision(&plan, &tree, &attempt, b"replacement".to_vec(), None)
+            .unwrap();
+        assert_eq!(store.latest(plan.id).unwrap().revision, 2);
+        assert!(has_table(&store.db, "legacy_enterprise_revisions").unwrap());
+    }
+
+    #[test]
+    fn legacy_experiment_revision_rows_are_rejected_without_changes() {
+        let (mut store, plan, tree) =
+            workflow_in(Profile::Experiment, Decision::Revise("Add tests".into()));
+        legacy_revision_attempts(&store);
+        store
+            .db
+            .execute(
+                "INSERT INTO revision_attempts (run_id, revision, profile, tool, request_sha256)
+                 VALUES (?, ?, 'enterprise', 'codex', 'legacy-private-fingerprint')",
+                params![plan.id.to_string(), plan.revision],
+            )
+            .unwrap();
+        let schema: String = store
+            .db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name='revision_attempts'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        for _ in 0..2 {
+            let error = match store.begin_revision(&plan, &tree) {
+                Ok(_) => panic!("legacy revision row was accepted"),
+                Err(error) => error.to_string(),
+            };
+            assert!(
+                error.contains("Unexpected legacy experiment revisions"),
+                "{error}"
+            );
+            assert!(!error.contains("legacy-private-fingerprint"));
+            assert!(!has_table(&store.db, "legacy_enterprise_revisions").unwrap());
+            let current: String = store
+                .db
+                .query_row(
+                    "SELECT sql FROM sqlite_schema WHERE name='revision_attempts'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(current, schema);
+            let saved: (String, String, String) = store
+                .db
+                .query_row(
+                    "SELECT profile, tool, request_sha256 FROM revision_attempts WHERE run_id=?",
+                    [plan.id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                saved,
+                (
+                    "enterprise".into(),
+                    "codex".into(),
+                    "legacy-private-fingerprint".into()
+                )
+            );
+            assert_eq!(store.latest(plan.id).unwrap().state, "revision_requested");
+        }
     }
 
     #[test]

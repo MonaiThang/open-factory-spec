@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::checkout::Target;
 use crate::failover::{self, Outcome};
-use crate::settings::Settings;
+use crate::settings::{Profile, Settings};
 use crate::store::{self, Plan, Revision, Store};
 use crate::worktree::{self, Prepared};
 
@@ -38,6 +38,10 @@ pub fn run(
     research: Option<Uuid>,
     specialist: Option<&Path>,
 ) -> Result<String> {
+    ensure!(
+        settings.profile == Profile::Enterprise || (research.is_none() && specialist.is_none()),
+        "Experiments cannot include research or specialist selections."
+    );
     let planner = Planner::new(settings)?;
     let target = settings.target(checkout)?;
     let mut bytes = store::read_document(request).context("Check the private request file.")?;
@@ -68,7 +72,7 @@ pub fn run(
                 Request::Initial(id, &bytes),
             )
         })
-        .map_err(|error| anyhow::anyhow!("{error} Check enterprise status for {id}."))
+        .map_err(|error| anyhow::anyhow!("{error} Check {} status for {id}.",settings.profile.name()))
 }
 
 pub fn revise(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<String> {
@@ -91,7 +95,7 @@ pub fn revise(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Str
             revision.input
         ),
         Request::Revision(plan, &revision),
-    ).map_err(|error| anyhow::anyhow!("{error} Check enterprise status for {}.", plan.id))
+    ).map_err(|error| anyhow::anyhow!("{error} Check {} status for {}.", settings.profile.name(),plan.id))
 }
 
 enum Request<'a> {
@@ -108,6 +112,15 @@ struct Planner<'a> {
 
 impl<'a> Planner<'a> {
     fn new(settings: &'a Settings) -> Result<Self> {
+        if settings.profile == Profile::Experiment {
+            settings.experiment_executable()?;
+            return Ok(Self {
+                settings,
+                codex: None,
+                claude: Ok(None),
+                fallback_enabled: false,
+            });
+        }
         let codex = settings.planner_executable("codex")?;
         let profile = parse_yaml_mapping(include_str!("../../profiles/enterprise.yaml"))?;
         ensure!(
@@ -149,6 +162,23 @@ impl<'a> Planner<'a> {
             Request::Revision(plan, _) => worktree::verify_saved(store, plan, tree),
         };
         let tree = verify(store, tree)?;
+        if settings.profile == Profile::Experiment {
+            let (id, number) = match request {
+                Request::Initial(id, _) => (id, 1),
+                Request::Revision(plan, revision) => {
+                    store.check_revision(plan, &tree, revision, None)?;
+                    (plan.id, plan.revision + 1)
+                }
+            };
+            let bytes = store.experiment(settings, target, &tree, &prompt, (id, number), "plan")?;
+            let tree = verify(store, tree)?;
+            return match request {
+                Request::Initial(..) => store.submit_planned(id, target, bytes, &tree, None),
+                Request::Revision(plan, revision) => {
+                    store.submit_revision(plan, &tree, revision, bytes, None)
+                }
+            };
+        }
         verify_selection(settings, target, "codex", self.codex.as_deref())?;
         if let Request::Revision(plan, revision) = request {
             store.check_revision(plan, &tree, revision, None)?;

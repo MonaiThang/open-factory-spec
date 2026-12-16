@@ -36,14 +36,14 @@ fn private_terminal() -> Result<()> {
     Ok(())
 }
 
-fn verified(history: &History) -> Result<&Change> {
+fn verified(history: &History, profile: crate::settings::Profile) -> Result<&Change> {
     let change = history.current.as_ref().context("No reviewed change.")?;
     let review = change
         .review
         .as_ref()
         .context("Independent review is required.")?;
     ensure!(
-        change.passed() && !history.contributors.contains(&review.tool),
+        change.passed() && history.independent(profile, review.tool),
         "Check approval and review evidence."
     );
     Ok(change)
@@ -128,7 +128,7 @@ fn identity(path: &Path) -> Result<(String, String)> {
 pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path) -> Result<String> {
     private_terminal()?;
     let (tree, before) = worktree::live_checkout(settings, store, plan)?;
-    let mut change = verified(&before)?.clone();
+    let mut change = verified(&before, settings.profile)?.clone();
     let pending = match &change.stage {
         Stage::Approved => None,
         Stage::Delivering(draft) => Some(draft.clone()),
@@ -213,7 +213,7 @@ pub fn handoff(settings: &Settings, store: &Store, plan: &Plan) -> Result<()> {
         anyhow::bail!("Missing delivery registration.")
     };
     let history = store.live(plan, &tree)?;
-    let change = verified(&history)?;
+    let change = verified(&history, settings.profile)?;
     let draft = match &change.stage {
         Stage::Delivered(value) | Stage::Delivering(value) => value,
         _ => anyhow::bail!("No delivery is saved."),

@@ -2,10 +2,13 @@
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal
-decisions in SQLite. You can supply a plan yourself or
-[request an enterprise plan](#draft-an-enterprise-plan).
-`plan`, `revise RUN-ID --agent`, `implement` and `review-change RUN-ID --agent` call live agents and may
-consume credits. Live changes remain local and separate from simulations.
+decisions in SQLite. You can supply a plan yourself,
+[request an enterprise plan](#draft-an-enterprise-plan) or
+[run a personal experiment](#run-a-personal-experiment).
+`research`, `plan`, `revise RUN-ID --agent`, `implement` and
+`review-change RUN-ID --agent` call live agents. Enterprise calls may
+consume credits. Experiments require verified free models. Live changes
+remain local and separate from simulations.
 
 ## Review a plan locally
 
@@ -157,11 +160,46 @@ planner. Check that it has stopped and inspect any retained worktree under
 `.worktrees/<run-id>/` before starting another attempt. Neither `resume`
 nor `status` calls an agent.
 
-### Request a revised plan
+## Run a personal experiment
+
+Use a personal Mac with only non-work data. Follow the
+[OpenCode setup checks](SETUP.md#verify-free-opencode-models-for-experiments)
+and register a personal checkout under `experiment`. Free providers may
+retain requests and source files or use them for training. Linux and
+Windows support manual plan review and simulations for this profile.
+
+After `factory init`, use the private file rules for a
+[manual plan](#review-a-plan-locally). Run each command separately.
+Use the ID returned by `plan` and inspect each prompt before proceeding.
+
+```sh
+factory plan "CHECKOUT" --request "REQUEST"
+factory review RUN-ID
+factory implement RUN-ID
+factory verify RUN-ID
+factory review-change RUN-ID --agent
+```
+
+Only OpenCode receives experiment tasks. The runner selects from your
+private `freeModels` list and checks current pricing before each inference.
+Each role starts a fresh signed-out session. The reviewer can use the same
+free model in a new session. The runner records successful model IDs in
+the experiment database. Enterprise tools, research and specialist
+selections are unavailable.
+
+An unavailable model at preflight or an HTTP 429 on the first inference
+request can advance to the next verified free model. A missing CLI,
+uncertain outcome, unexpected response or unverified charge stops the
+attempt. Check `factory status RUN-ID` before starting another run.
+Use the same [revision](#request-a-revised-plan) and
+[local handoff](#prepare-a-local-commit-and-draft-pull-request) steps
+as for enterprise changes.
+
+## Request a revised plan
 
 Choose `revise` and enter one line of feedback during plan or change
 review. The plan's text and size limits also apply to feedback. Supply
-your own replacement with `revise RUN-ID --plan "PLAN"`. For an enterprise
+your own replacement with `revise RUN-ID --plan "PLAN"`. For a
 workflow, you can instead authorise the same planner route and fallback
 rules to draft a replacement.
 
@@ -266,7 +304,7 @@ worktree.
 
 ## Implement an approved change
 
-Use a trusted enterprise checkout and the verified tools from setup.
+Use a trusted checkout in the selected profile and the verified tools from setup.
 After approving a workflow and running `prepare`, authorise one live
 implementation with the installed command.
 
@@ -275,9 +313,10 @@ factory implement RUN-ID
 factory resume RUN-ID
 ```
 
-Codex receives the approved plan, pinned base and staged diff in a
-read-only session. Claude Code can take over only under the same
-pre-launch rules as planning. The runner previews the returned incremental
+The implementer receives the approved plan, pinned base and staged diff in
+a read-only session. Ordinary enterprise changes use Codex, with Claude
+Code available under the same pre-launch rules as planning. Personal
+experiments use OpenCode. The runner previews the returned incremental
 Git patch in a disposable index before applying it to the linked checkout
 and staging it there. The original checkout, branch and index stay intact.
 Keep each change small. The runner accepts text patches up to 64 KiB,
@@ -552,15 +591,14 @@ cargo build --locked --release --manifest-path factory/runner/Cargo.toml
 With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
-Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
-`prepare`, `simulate` and `review-change`. For `plan`, check the
-[enterprise CLIs](SETUP.md#verify-codex-for-enterprise-use) first.
+Run the executable with `--help` for all commands. Before live use,
+[verify the tools](SETUP.md#4-check-the-requested-tools) for your profile.
 
 ## Agent workflow
 
-[The blueprint](factory.yaml) describes the full workflow. Live support
-currently covers enterprise planning, revisions and implementation with
-Codex and a Claude Code fallback before Codex starts.
+[The blueprint](factory.yaml) describes the workflow from intake to local
+handoff. The runner pauses at each terminal decision. Run the next
+command explicitly to authorise a worker or a set of checks.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification
@@ -623,9 +661,9 @@ Enterprise tools use their native model settings. For experiments, select
 an explicit `opencode/<model-id>` from the intersection of the
 [free pricing rows](https://opencode.ai/docs/console/models/#pricing)
 and the [available models](https://opencode.ai/docs/console/api/models/).
-Repeat the [free-model checks](SETUP.md#verify-free-opencode-models-for-experiments)
-before each retry. Apply the same zero-cost requirement to background
-calls. Never switch to an enterprise tool or allow a paid fallback.
+The runner repeats the [free-model checks](SETUP.md#verify-free-opencode-models-for-experiments)
+before retrying. It disables automatic background tasks and permits no
+paid fallback.
 
 ## Check compatibility with Warp
 

@@ -18,6 +18,7 @@ pub enum Tool {
     Codex,
     ClaudeCode,
     GrokBuild,
+    OpenCode,
 }
 
 impl Tool {
@@ -26,6 +27,7 @@ impl Tool {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
             Self::GrokBuild => "grok-build",
+            Self::OpenCode => "opencode",
         }
     }
 }
@@ -111,6 +113,21 @@ pub struct History {
     pub patch: String,
     pub contributors: BTreeSet<Tool>,
     tip: String,
+}
+
+impl History {
+    pub fn independent(&self, profile: Profile, reviewer: Tool) -> bool {
+        match profile {
+            Profile::Enterprise => {
+                matches!(reviewer, Tool::Codex | Tool::ClaudeCode)
+                    && !self.contributors.contains(&reviewer)
+            }
+            Profile::Experiment => {
+                reviewer == Tool::OpenCode
+                    && self.contributors.iter().all(|tool| *tool == Tool::OpenCode)
+            }
+        }
+    }
 }
 
 pub(super) fn exists(db: &Connection, id: Uuid) -> Result<bool> {

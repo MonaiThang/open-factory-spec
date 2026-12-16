@@ -316,10 +316,9 @@ owner's approval. Check for command name conflicts before installing.
 Let the owner handle any sign-in. Never ask for tokens in chat or copy
 credentials from another machine. Run the checks without sending a prompt.
 
-The runner calls live agents to [plan](README.md#draft-an-enterprise-plan)
-and [implement](README.md#implement-an-approved-change) enterprise changes.
-[`review-change --agent`](README.md#decide-on-a-live-change) also calls a live reviewer.
-Do not run `plan`, `revise --agent`, `implement` or the repository
+The runner calls live agents for research, planning, implementation and
+[independent review](README.md#decide-on-a-live-change). Do not run
+`research`, `plan`, `revise --agent`, `implement`, `review-change --agent` or the repository
 [`verify` checks](README.md#verify-the-staged-change) during setup.
 
 | Profile | Tool and command | Live runner support | Role |
@@ -328,11 +327,12 @@ Do not run `plan`, `revise --agent`, `implement` or the repository
 | Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Plans, revises, implements and reviews | Primary reviewer and fallback when Codex could not start. |
 | Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | [Internal research](README.md#research-an-internal-question) | Search Jira and Confluence with dated citations. |
 | Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | [Specialist patches](README.md#use-a-specialist-skill-or-approved-trigger) | Handle only approved triggers and specialist skills from the private list. |
-| Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | None yet | Plan, implement and review personal experiments using free models only. |
+| Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | [Personal experiments](README.md#run-a-personal-experiment) on macOS | Plan, revise, implement and review using verified free models. |
 
 On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
-musl, report Grok tasks as unavailable. On native Windows, use the standalone
-OpenCode CLI binary for the machine's architecture.
+musl, report Grok tasks as unavailable. Linux, WSL and native Windows
+support manual experiment plans and simulations. Live OpenCode requires
+macOS process isolation. Skip OpenCode installation on other systems.
 
 ### Verify Codex for enterprise use
 
@@ -471,6 +471,13 @@ specialistTriggers:
 
 ### Verify free OpenCode models for experiments
 
+Skip this section for an enterprise-only machine. On Linux, WSL or Windows
+leave `freeModels` unset and use [simulation](README.md#simulate-a-change).
+On a personal Mac, check for `/usr/bin/sandbox-exec`, `/usr/bin/curl`
+and the native single-file OpenCode executable. Use a version supporting
+[the current policies](https://opencode.ai/docs/policies/#upgrading-from-integration-use)
+(2.2.3 or later). Shell and Node launchers cannot run under this profile.
+
 Run these [OpenCode checks](https://opencode.ai/docs/cli/commands/) in a
 personal environment without work credentials, integrations or skills.
 If both profiles were requested, keep the environments separate.
@@ -479,10 +486,14 @@ If a check fails, leave experiments disabled.
 
 ```sh
 opencode --version
+opencode serve --help
+opencode run --help
 opencode auth list
 opencode models
 ```
 
+Require `serve --stdio` with an explicit host and port, and `run` with
+`--server`, `--model` and JSON output. Do not start a server during setup.
 Check the account list for unexpected connections. If you find any work
 accounts, stop and switch to a separate personal environment. In the
 model list, find an available `opencode/<model-id>` listed as free in the
@@ -507,22 +518,39 @@ $catalogue = Invoke-RestMethod -Uri 'https://opencode.ai/inference/v1/models' -E
 $catalogue.data | Where-Object { $_.id -ceq $model } | ConvertTo-Json -Depth 20
 ```
 
-Require one matching entry with `type` set to `chat` and
+Require one matching OpenCode entry using the Chat Completions endpoint
+with `type` set to `chat` and
 `capabilities.tools.supported` set to `true`. Check that
 `cost.text.input.price`, `cost.text.output.price` and every applicable
 cache or other usage charge are zero. A free label alone is insufficient.
 
-Repeat these checks for each model you intend to use. One verified model
-is enough to start. Automatic retries need another verified free OpenCode
-model. If none remains, the planned workflow pauses.
+Record the approved IDs in preference order in private `settings.yaml`.
+One verified model is enough to start. Replace these examples after
+checking current prices. Omit `executables` if the native binary is already
+on `PATH`. Preserve unrelated settings.
 
-Check [model defaults](https://opencode.ai/docs/models/) and overrides for
-session titles, summaries and subagents. OpenCode can select another model
-if the default becomes unavailable. Require an explicit verified free model
-for every call. Leave experiments disabled if prices cannot be verified or
-the CLI could silently switch to an unverified or paid model. The foreman
-must recheck eligibility before each run and retry. Free providers may
-retain inputs.
+```yaml
+profile: experiment
+freeModels:
+  - opencode/big-pickle
+  - opencode/deepseek-v4.1-flash-free
+executables:
+  opencode: '/Users/example/.opencode/bin/opencode'
+```
+
+The runner uses a fresh signed-out home, a private loopback server and a
+local relay. The native worker can read the experiment checkout and use
+read, glob and grep. The relay uses system curl with a clean environment
+and needs direct HTTPS access to the [pricing document](https://opencode.ai/docs/console/models.md),
+the public catalogue and OpenCode's Chat Completions endpoint. It verifies
+the model and price before forwarding each request. It accepts a result
+only if usage confirms free billing and zero cost. An incompatible CLI,
+unavailable isolation or unverifiable prices stop live work. Never supply
+a paid key or substitute another provider to make a check pass.
+
+Free providers may retain inputs or use them for training. Keep work
+material and secrets out of the entire experiment checkout and requests.
+Setup and `init` do not test inference.
 
 ## 5. Register approved checkouts
 
@@ -610,8 +638,8 @@ git ls-files --error-unmatch factory/SETUP.md factory/runner/Cargo.toml factory/
 
 Expect all tests to pass, a clean working tree and the tracked paths.
 The tests check Warp schema compatibility, profile routes and local plan
-review with disposable repositories. On Unix the planner tests use local
-stand-ins for Codex and Claude Code. They do not check private settings or sign-ins.
+review with disposable repositories. On Unix the CLI tests use local
+stand-ins and synthetic data. They do not check private settings or sign-ins.
 Report skipped tests. If a suite fails or cannot run,
 report the reason and mark validation incomplete.
 

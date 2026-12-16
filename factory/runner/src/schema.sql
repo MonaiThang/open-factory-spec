@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS worktrees (
 CREATE TABLE IF NOT EXISTS revision_attempts (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    profile TEXT NOT NULL CHECK (profile='enterprise'),
-    tool TEXT NOT NULL CHECK (tool='codex'),
+    profile TEXT NOT NULL,
+    tool TEXT NOT NULL CHECK ((profile='enterprise' AND tool='codex') OR (profile='experiment' AND tool='opencode')),
     request_sha256 TEXT NOT NULL,
     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     fallback_reason TEXT CHECK (fallback_reason IN ('unavailable', 'transient-error')),
@@ -73,6 +73,15 @@ CREATE TABLE IF NOT EXISTS revision_attempts (
     saved_digest TEXT,
     PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
+-- Record which verified free model supplied each experiment result.
+CREATE TABLE IF NOT EXISTS experiment_models (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('plan','implement','review')),
+    model TEXT NOT NULL,
+    PRIMARY KEY (run_id,revision,role)
 );
 
 -- Each live result is bound to its plan approval, registered worktree
