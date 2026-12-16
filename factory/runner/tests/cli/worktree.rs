@@ -728,6 +728,50 @@ fn prepare_recovers_before_and_after_git_without_overwriting_files() {
     assert!(text(&fixture.cli(["resume", &id]).stdout).contains("worktree ready"));
 }
 
+#[test]
+fn large_git_configurations_preserve_filter_overrides_after_the_first_64_kib() {
+    use std::fmt::Write;
+
+    let (fixture, repo) = tracked_checkout();
+    fs::write(repo.path.join(".gitattributes"), "notes.txt filter=demo\n").unwrap();
+    fixture.git(&repo.path, &["add", ".gitattributes"]);
+    fixture.commit(&repo.path, "use a content filter");
+
+    let mut config = String::new();
+    for index in 0..500 {
+        let branch = format!("feature/release-validation-and-compatibility-checks-{index}");
+        writeln!(
+            config,
+            "[branch \"{branch}\"]\n\tremote = origin\n\tmerge = refs/heads/{branch}"
+        )
+        .unwrap();
+    }
+    // Truncating the listing would leave this required, failing filter enabled.
+    config.push_str("[filter \"demo\"]\n\tsmudge = false\n\tclean = false\n\trequired = true\n");
+    let included = repo.path.join(".git/tracking.cfg");
+    fs::write(&included, &config).unwrap();
+    fixture.git(&repo.path, &["config", "include.path", "tracking.cfg"]);
+    let names = fixture.git_output(&repo.path, &["config", "--null", "--name-only", "--list"]);
+    assert!(names.find("filter.demo.smudge").unwrap() > 64 * 1024);
+
+    fixture.init();
+    let id = fixture.approved_workflow(&repo);
+    for command in ["prepare", "resume", "simulate"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            result.status.success(),
+            "{command}: {}",
+            text(&result.stderr)
+        );
+    }
+    let tree = fixture.worktree(&repo, &id);
+    assert_eq!(
+        fs::read_to_string(tree.join("notes.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(fs::read_to_string(included).unwrap(), config);
+}
+
 #[cfg(unix)]
 #[test]
 fn prepare_skips_checkout_hooks_and_filters() {

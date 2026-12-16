@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(unix)]
@@ -67,7 +68,7 @@ fn run_git_with_reader<T: Send + 'static>(
     read: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let mut child = command.spawn().context("Cannot run Git.")?;
-    // Drain the pipe during the timed wait, including for large indexes.
+    // Drain the pipe during the timed wait, including for large listings.
     let stdout = child.stdout.take().context("Cannot capture Git output.")?;
     let reader = std::thread::spawn(move || read(stdout));
     ensure!(
@@ -103,23 +104,59 @@ pub fn git(root: &Path, args: &[&str]) -> Result<String> {
     Ok(first.to_owned())
 }
 
+// Both the index and configuration listings can exceed the limit for short
+// Git responses. Reuse one buffer and drain the pipe even after a bad record.
+fn read_git_records(
+    mut output: impl BufRead,
+    mut visit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut entry = Vec::new();
+    let mut result = Ok(());
+    while output
+        .read_until(0, &mut entry)
+        .context("Cannot read the Git listing.")?
+        != 0
+    {
+        if result.is_ok() {
+            let record = entry
+                .strip_suffix(b"\0")
+                .context("Incomplete Git listing.")?;
+            result = visit(record);
+        }
+        entry.clear();
+    }
+    result
+}
+
+fn filter_overrides(names: impl BufRead) -> Result<BTreeSet<String>> {
+    let mut overrides = BTreeSet::new();
+    read_git_records(names, |name| {
+        if !name.starts_with(b"filter.") {
+            return Ok(());
+        }
+        let key = std::str::from_utf8(name).context("Git filter names must be UTF-8.")?;
+        let value = match key.rsplit('.').next() {
+            Some("process" | "smudge" | "clean") => "",
+            Some("required") => "false",
+            _ => return Ok(()),
+        };
+        overrides.insert(format!("{key}={value}"));
+        Ok(())
+    })?;
+    Ok(overrides)
+}
+
 // Checkout and status can invoke external content filters. Override only
 // the configured driver keys for this command, leaving Git settings intact.
 fn worktree_command(root: &Path) -> Result<Command> {
-    let names = run_git(
+    let overrides = run_git_with_reader(
         git_command(root).args(["config", "--null", "--name-only", "--list"]),
         Duration::from_secs(15),
+        |stdout| filter_overrides(BufReader::new(stdout)),
     )?;
     let mut command = git_command(root);
-    for key in names
-        .split_terminator('\0')
-        .filter(|key| key.starts_with("filter."))
-    {
-        match key.rsplit('.').next() {
-            Some("process" | "smudge" | "clean") => command.arg("-c").arg(format!("{key}=")),
-            Some("required") => command.arg("-c").arg(format!("{key}=false")),
-            _ => continue,
-        };
+    for setting in overrides {
+        command.arg("-c").arg(setting);
     }
     Ok(command)
 }
@@ -193,7 +230,6 @@ fn check_index_entry(root: &Path, entry: &[u8]) -> Result<()> {
     // Disabling core.ignoreStat does not clear existing index flags.
     let record = entry
         .strip_prefix(b"H ")
-        .and_then(|record| record.strip_suffix(b"\0"))
         .filter(|record| !record.is_empty())
         .context(
             "Git may hide local changes. Inspect the worktree index for assume-unchanged or skip-worktree entries.",
@@ -213,21 +249,8 @@ fn check_index_entry(root: &Path, entry: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_index(root: &Path, mut entries: impl BufRead) -> Result<()> {
-    let mut entry = Vec::new();
-    let mut result = Ok(());
-    while entries
-        .read_until(0, &mut entry)
-        .context("Cannot read the worktree index.")?
-        != 0
-    {
-        // Drain the pipe even after an error so Git can finish writing large indexes.
-        if result.is_ok() {
-            result = check_index_entry(root, &entry);
-        }
-        entry.clear();
-    }
-    result
+fn check_index(root: &Path, entries: impl BufRead) -> Result<()> {
+    read_git_records(entries, |entry| check_index_entry(root, entry))
 }
 
 pub fn check_clean(path: &Path) -> Result<()> {
@@ -337,6 +360,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_content_filter_settings_are_overridden_once_per_key() {
+        let mut names = b"branch.release-\xff.merge\0".repeat(4096);
+        assert!(filter_overrides(names.as_slice()).unwrap().is_empty());
+        names.extend_from_slice(
+            b"filter.Demo.v2.clean\0filter.Demo.v2.clean\0filter.Demo.v2.required\0\
+              filter.Demo.v2.process\0filter.Demo.v2.smudge\0filter.Demo.v2.other\0",
+        );
+        assert_eq!(
+            filter_overrides(names.as_slice()).unwrap(),
+            BTreeSet::from([
+                "filter.Demo.v2.clean=".to_owned(),
+                "filter.Demo.v2.process=".to_owned(),
+                "filter.Demo.v2.required=false".to_owned(),
+                "filter.Demo.v2.smudge=".to_owned(),
+            ])
+        );
+        assert!(filter_overrides(b"filter.\xff.clean\0".as_slice()).is_err());
+        assert!(filter_overrides(b"filter.demo.smudge".as_slice()).is_err());
+    }
+
+    #[test]
     fn checks_the_entire_index_listing_as_raw_nul_terminated_records() {
         let root = Path::new(".");
         let mut listing = b"H 100644 abc1234 0\tfile\nS name\xff\0".repeat(8192);
@@ -367,12 +411,12 @@ mod tests {
         let module = root.join("vendor/with\ttab\nand newline");
         std::fs::create_dir_all(&module).unwrap();
         let entry = b"H 160000 abc1234 0\tvendor/with\ttab\nand newline\0";
-        check_index_entry(root, entry).unwrap();
+        check_index(root, entry.as_slice()).unwrap();
         symlink(&module, root.join("alias")).unwrap();
-        assert!(check_index_entry(root, b"H 160000 abc1234 0\talias\0").is_err());
+        assert!(check_index(root, b"H 160000 abc1234 0\talias\0".as_slice()).is_err());
         symlink(root.join("vendor"), root.join("linked")).unwrap();
         let indirect = b"H 160000 abc1234 0\tlinked/with\ttab\nand newline\0";
-        assert!(check_index_entry(root, indirect).is_err());
+        assert!(check_index(root, indirect.as_slice()).is_err());
     }
 
     #[test]
