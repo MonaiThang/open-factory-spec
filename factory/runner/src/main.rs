@@ -307,6 +307,10 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             }
             worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
                 Some(result) => result.summary(),
+                None if store.has_simulation(plan.id)? => format!(
+                    "Isolated worktree ready. Run simulate {} to rehearse this revision. Live changes require a separate workflow.",
+                    plan.id
+                ),
                 None => format!(
                     "Isolated worktree ready. Run implement {} for a live change. Use a separate workflow for rehearsal.",
                     plan.id

@@ -274,9 +274,8 @@ impl Store {
         tx.execute_batch(include_str!("../schema.sql"))?;
         revision::confirm_plan(&tx, self.profile, plan)?;
         revision::confirm_tree(&tx, self.profile, plan, tree)?;
-        let rehearsal:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM simulation_dispatches WHERE run_id=?1 UNION ALL SELECT 1 FROM simulations WHERE run_id=?1)",[plan.id.to_string()],|r|r.get(0))?;
         ensure!(
-            !rehearsal,
+            !super::simulation::exists(&tx, plan.id)?,
             "Start a separate workflow for a live implementation."
         );
         ensure!(
