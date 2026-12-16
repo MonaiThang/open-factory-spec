@@ -691,24 +691,42 @@ fn validated_response(bytes: &[u8], stream: bool, model: &str) -> Result<()> {
     };
     if stream {
         let text = std::str::from_utf8(bytes)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut lines = text.split_inclusive(['\r', '\n']).peekable();
+        let mut event = String::new();
         let mut complete = false;
         let mut verified = false;
-        for data in text
-            .lines()
-            .filter_map(|line| line.strip_prefix("data:").map(str::trim))
-        {
+        while let Some(line) = lines.next() {
+            if line.ends_with('\r') && lines.peek() == Some(&"\n") {
+                lines.next();
+            }
+            let line = line.trim_end_matches(['\r', '\n']);
+            if let Some(data) = line
+                .strip_prefix("data:")
+                .or_else(|| (line == "data").then_some(""))
+            {
+                event.push_str(data.strip_prefix(' ').unwrap_or(data));
+                event.push('\n');
+            }
+            if !line.is_empty() || event.is_empty() {
+                continue;
+            }
             ensure!(
                 !complete,
                 "OpenCode returned data after the end of its stream."
             );
-            if data == "[DONE]" {
+            if event.trim() == "[DONE]" {
                 complete = true;
             } else {
                 ensure!(!verified, "OpenCode returned data after final usage.");
-                verified = validate(&serde_json::from_str(data)?)?;
+                verified = validate(&serde_json::from_str(&event)?)?;
             }
+            event.clear();
         }
-        ensure!(complete, "OpenCode did not complete its response stream.");
+        ensure!(
+            complete && event.is_empty(),
+            "OpenCode did not complete its response stream."
+        );
         ensure!(verified, "OpenCode did not report verified free usage.");
     } else {
         ensure!(
@@ -1205,6 +1223,26 @@ mod tests {
         events[5]["part"]["cost"] = json!(0.005);
         assert!(assistant_text(output(&events).as_bytes()).is_err());
         assert!(assistant_text(output(&events[..5]).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn streaming_usage_is_validated_at_sse_event_boundaries() {
+        let response = concat!(
+            "\u{feff}: gateway preamble\n",
+            "data: {\"model\":\"synthetic-free\",\"usage\":null}\n\n",
+            "data: {\"model\":\"synthetic-free\",\"choices\":[],\n",
+            "data: \"usage\":{\"cost\":0,\"opencode\":{\"billing_source\":\"free\"}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        for line_ending in ["\n", "\r\n", "\r"] {
+            let body = response.replace('\n', line_ending);
+            assert!(validated_response(body.as_bytes(), true, "synthetic-free").is_ok());
+        }
+        let unframed = response.replace("\n\ndata: {", "\ndata: {");
+        assert!(validated_response(unframed.as_bytes(), true, "synthetic-free").is_err());
+        assert!(
+            validated_response(response.trim_end().as_bytes(), true, "synthetic-free").is_err()
+        );
     }
 
     #[test]
