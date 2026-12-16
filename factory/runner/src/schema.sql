@@ -87,6 +87,12 @@ CREATE TABLE IF NOT EXISTS live_changes (
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 
+CREATE TABLE IF NOT EXISTS specialist_runs (
+    run_id TEXT PRIMARY KEY REFERENCES planning_attempts(run_id),
+    selection TEXT NOT NULL,
+    digest TEXT NOT NULL
+);
+
 -- The simulated output and its one check are a single checkpoint.
 -- These records are never evidence for a real change approval.
 CREATE TABLE IF NOT EXISTS simulations (

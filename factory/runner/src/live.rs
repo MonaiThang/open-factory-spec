@@ -41,7 +41,11 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
             && profile["models"]["source"].as_str() == Some("native"),
         "Check the enterprise implementation route."
     );
-    let codex = settings.planner_executable("codex")?;
+    let codex = if plan.specialist.is_none() {
+        settings.planner_executable("codex")?
+    } else {
+        None
+    };
     let claude = settings.planner_executable("claude");
     let (tree, before) = worktree::live_checkout(settings, store, plan)?;
     ensure!(
@@ -59,7 +63,11 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         before.patch
     );
     let mut result = Change {
-        tool: Tool::Codex,
+        tool: if plan.specialist.is_some() {
+            Tool::GrokBuild
+        } else {
+            Tool::Codex
+        },
         fallback: None,
         stage: Stage::Implementing,
         patch: before.patch.clone(),
@@ -69,33 +77,43 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
     let mut active = store.advance(plan, &tree, &before, &result)?;
     let state = settings.state.join(settings.profile.name());
     unchanged(settings, store, plan, &tree, &active)?;
-    verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
-    let outcome = match &codex {
-        Some(path) => {
-            worker::codex_draft(worker::command(path, &state, &tree.path, &prompt)?, &state)?
-        }
-        None => Primary::NotStarted(failover::Outcome::Unavailable),
-    };
-    verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
-    let bytes = match outcome {
-        Primary::Plan(bytes) => bytes,
-        Primary::NotStarted(reason) => {
-            ensure!(
-                routes[1].as_str() == Some("claude-code")
-                    && profile["retryBy"].as_str() == Some("tool")
-                    && failover::retry_policy()?.contains(&reason),
-                "No eligible fallback for implementation."
-            );
-            let path = claude?.context("No eligible implementer is available.")?;
-            result.tool = Tool::ClaudeCode;
-            result.fallback = Some(reason);
-            active = store.advance(plan, &tree, &active, &result)?;
-            unchanged(settings, store, plan, &tree, &active)?;
-            verify_selection(settings, &plan.target, "claude", Some(&path))?;
-            let bytes =
-                worker::claude_draft(worker::command(&path, &state, &tree.path, &prompt)?, &state)?;
-            verify_selection(settings, &plan.target, "claude", Some(&path))?;
-            bytes
+    let bytes = if let Some(selection) = &plan.specialist {
+        ensure!(
+            profile["routes"]["automation"][0].as_str() == Some("grok-build"),
+            "No specialist route."
+        );
+        crate::specialist::dispatch(settings, &tree.path, selection, &prompt)?
+    } else {
+        verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
+        let outcome = match &codex {
+            Some(path) => {
+                worker::codex_draft(worker::command(path, &state, &tree.path, &prompt)?, &state)?
+            }
+            None => Primary::NotStarted(failover::Outcome::Unavailable),
+        };
+        verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
+        match outcome {
+            Primary::Plan(bytes) => bytes,
+            Primary::NotStarted(reason) => {
+                ensure!(
+                    routes[1].as_str() == Some("claude-code")
+                        && profile["retryBy"].as_str() == Some("tool")
+                        && failover::retry_policy()?.contains(&reason),
+                    "No eligible fallback for implementation."
+                );
+                let path = claude?.context("No eligible implementer is available.")?;
+                result.tool = Tool::ClaudeCode;
+                result.fallback = Some(reason);
+                active = store.advance(plan, &tree, &active, &result)?;
+                unchanged(settings, store, plan, &tree, &active)?;
+                verify_selection(settings, &plan.target, "claude", Some(&path))?;
+                let bytes = worker::claude_draft(
+                    worker::command(&path, &state, &tree.path, &prompt)?,
+                    &state,
+                )?;
+                verify_selection(settings, &plan.target, "claude", Some(&path))?;
+                bytes
+            }
         }
     };
     let mut proposed =

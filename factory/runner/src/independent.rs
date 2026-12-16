@@ -10,7 +10,10 @@ use std::io::{self, IsTerminal, Write};
 
 const REVIEWER: &str = include_str!("../../workers/reviewer/worker.md");
 
-fn reviewer(history: &History) -> Result<Tool> {
+fn reviewer(
+    settings: &Settings,
+    history: &History,
+) -> Result<(Tool, &'static str, std::path::PathBuf)> {
     let routes = parse_yaml_mapping(include_str!("../../profiles/enterprise.yaml"))?;
     ensure!(
         routes["review"].as_str() == Some("different-tool"),
@@ -20,16 +23,24 @@ fn reviewer(history: &History) -> Result<Tool> {
         .as_sequence()
         .context("No review route.")?
     {
-        let candidate = match route.as_str() {
-            Some("claude-code") => Tool::ClaudeCode,
-            Some("codex") => Tool::Codex,
+        let (candidate, name) = match route.as_str() {
+            Some("claude-code") => (Tool::ClaudeCode, "claude"),
+            Some("codex") => (Tool::Codex, "codex"),
             _ => bail!("Unexpected review route."),
         };
         if !history.contributors.contains(&candidate) {
-            return Ok(candidate);
+            if let Some(path) = settings.planner_executable(name)? {
+                return Ok((candidate, name, path));
+            }
+            ensure!(
+                routes["retryBy"].as_str() == Some("tool")
+                    && crate::failover::retry_policy()?
+                        .contains(&crate::failover::Outcome::Unavailable),
+                "The reviewer is unavailable."
+            );
         }
     }
-    bail!("No independent reviewer remains. All eligible tools contributed to this change.")
+    bail!("No independent reviewer remains. Each candidate contributed or is unavailable.")
 }
 
 fn dispatch(
@@ -44,14 +55,7 @@ fn dispatch(
         result.stage == Stage::Verified && !result.evidence.is_empty(),
         "Run verify before independent review."
     );
-    let tool = reviewer(before)?;
-    let name = match tool {
-        Tool::Codex => "codex",
-        Tool::ClaudeCode => "claude",
-    };
-    let path = settings
-        .planner_executable(name)?
-        .context("The independent reviewer is unavailable.")?;
+    let (tool, name, path) = reviewer(settings, before)?;
     let contributors: Vec<_> = before.contributors.iter().map(|tool| tool.name()).collect();
     let prompt = format!(
         "{REVIEWER}\nUse read-only local inspection. Do not run checks, change files, delegate or access external resources. \
@@ -70,6 +74,7 @@ fn dispatch(
     let state = settings.state.join(settings.profile.name());
     let cmd = worker::command(&path, &state, &tree.path, &prompt)?;
     let bytes = match tool {
+        Tool::GrokBuild => bail!("Grok cannot review changes."),
         Tool::ClaudeCode => worker::claude_draft(cmd, &state)?,
         Tool::Codex => match worker::codex_draft(cmd, &state)? {
             worker::Primary::Plan(bytes) => bytes,

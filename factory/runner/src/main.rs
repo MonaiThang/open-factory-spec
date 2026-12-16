@@ -12,6 +12,7 @@ mod private;
 mod research;
 mod settings;
 mod simulation;
+mod specialist;
 mod store;
 mod verification;
 mod worker;
@@ -67,6 +68,9 @@ enum Command {
         /// Include the cited findings from an earlier enterprise search.
         #[arg(long)]
         research: Option<Uuid>,
+        /// Private YAML selecting one approved Grok skill or trigger event.
+        #[arg(long)]
+        specialist: Option<PathBuf>,
     },
     /// Save the first plan for a registered checkout.
     Start {
@@ -159,7 +163,14 @@ fn run(command: Command) -> Result<()> {
             checkout,
             request,
             research,
-        } => planning::run(&settings, &checkout, &request, research)?,
+            specialist,
+        } => planning::run(
+            &settings,
+            &checkout,
+            &request,
+            research,
+            specialist.as_deref(),
+        )?,
         Command::Start {
             checkout,
             plan,
@@ -415,6 +426,13 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
         plan.digest()
     )
     .context("Cannot display the saved plan.")?;
+    if let Some(selection) = &plan.specialist {
+        writeln!(
+            output,
+            "Approval includes this specialist selection.\n{}\n",
+            selection.description()
+        )?;
+    }
     if plan.state != "pending" {
         show_decision(&mut output, &plan)?;
         if plan.state != "revision_requested" {

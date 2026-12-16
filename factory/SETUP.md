@@ -327,7 +327,7 @@ Do not run `plan`, `revise --agent`, `implement` or the repository
 | Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | Plans, revises, implements and reviews | Primary implementer and backup reviewer. |
 | Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Plans, revises, implements and reviews | Primary reviewer and fallback when Codex could not start. |
 | Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | [Internal research](README.md#research-an-internal-question) | Search Jira and Confluence with dated citations. |
-| Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | None yet | Handle only approved triggers and specialist skills from the private list. |
+| Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | [Specialist patches](README.md#use-a-specialist-skill-or-approved-trigger) | Handle only approved triggers and specialist skills from the private list. |
 | Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | None yet | Plan, implement and review personal experiments using free models only. |
 
 On Linux, Grok Build requires glibc 2.28 or later. If the distribution uses
@@ -452,6 +452,22 @@ Skip this step if no enterprise skills are requested or listed. A copy under
 
 For an unconfirmed or unverifiable skill, preserve the existing settings,
 count the skill as unavailable and continue setting up the other tools.
+
+Grok needs [ACP support](https://docs.grok.com/build/cli/headless-scripting#acp).
+Use `executables.grok` for a verified override. The runner stops unless
+`grok inspect --json` explicitly reports empty `hooks` and `mcpServers`.
+Check local session retention before sharing private material. For an
+approved event, verify the original source and event with the owner and
+add just that event to private settings. Keep the original data private.
+
+```yaml
+specialistTriggers:
+  enterprise:
+    grok-build:
+      - source: example-import
+        event: example-123
+        details: Add a regression test for refresh
+```
 
 ### Verify free OpenCode models for experiments
 

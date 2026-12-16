@@ -290,6 +290,36 @@ If a tool stops unexpectedly, inspect the retained checkout before starting
 a new run. Use `status` for a summary and `resume` to compare the worktree
 with saved evidence. Never mix live changes and rehearsals on one run.
 
+### Use a specialist skill or approved trigger
+
+Enterprise only. Supply a separate private file containing exactly one
+selection, such as `skill: example-skill` or the following event.
+
+```yaml
+trigger:
+  source: example-import
+  event: example-123
+  details: Add a regression test for refresh
+```
+
+```sh
+factory plan "CHECKOUT" --request "REQUEST" --specialist "SELECTION"
+factory review RUN-ID
+factory implement RUN-ID
+```
+
+The runner matches the exact event to private settings or validates the
+skill's name, source and content. The ordinary planner sees the change
+request. Inspect the separate private selection at each plan gate. Only
+Grok Build can implement that route. It receives the verified instructions
+or event details over ACP and returns a patch. No shell, tool requests,
+new trigger registration or delegation are permitted. Use the ordinary
+verification and independent review commands afterwards.
+
+This supports approved events supplied as files. It does not listen for
+webhooks. Grok may keep [local session history](https://docs.grok.com/build/features/sessions).
+Use approved accounts and inspect the patch for private information.
+
 ## Verify the staged change
 
 Run `factory verify RUN-ID` in a private terminal. Inspect the entire

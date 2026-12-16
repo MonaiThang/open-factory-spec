@@ -16,6 +16,10 @@ pub struct Revision {
 
 pub(super) fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Result<()> {
     ensure!(
+        super::read_specialist(db, plan.id)? == plan.specialist,
+        "The specialist selection changed."
+    );
+    ensure!(
         profile == Profile::Enterprise && plan.workflow,
         "Agent-assisted revision requires an enterprise workflow."
     );

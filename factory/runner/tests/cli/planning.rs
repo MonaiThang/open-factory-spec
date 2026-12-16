@@ -20,6 +20,9 @@ mod independent;
 #[path = "planning/delivery.rs"]
 mod delivery;
 
+#[path = "planning/specialist.rs"]
+mod specialist;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 

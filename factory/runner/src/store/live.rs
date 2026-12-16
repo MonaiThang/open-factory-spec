@@ -17,6 +17,7 @@ use crate::worktree::Prepared;
 pub enum Tool {
     Codex,
     ClaudeCode,
+    GrokBuild,
 }
 
 impl Tool {
@@ -24,6 +25,7 @@ impl Tool {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::GrokBuild => "grok-build",
         }
     }
 }

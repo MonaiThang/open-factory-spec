@@ -36,6 +36,7 @@ pub fn run(
     checkout: &Path,
     request: &Path,
     research: Option<Uuid>,
+    specialist: Option<&Path>,
 ) -> Result<String> {
     let planner = Planner::new(settings)?;
     let target = settings.target(checkout)?;
@@ -54,6 +55,11 @@ pub fn run(
     let id = store.begin_planning(&target, &bytes)?;
     worktree::for_planning(id, &target)
         .and_then(|tree| {
+            if let Some(file)=specialist{
+                let selection=crate::specialist::select(settings,&tree.path,file)?;
+                store.bind_specialist(id,&selection)?;
+                text.push_str("\nAn approved specialist route will implement the plan. Keep private identifiers out of the plan.");
+            }
             planner.draft(
                 &mut store,
                 &target,

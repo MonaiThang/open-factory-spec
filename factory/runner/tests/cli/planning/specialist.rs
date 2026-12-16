@@ -1,0 +1,342 @@
+use super::*;
+
+const SKILL: &str = "synthetic-specialist-skill";
+const INSTRUCTIONS: &str = "Synthetic skill instructions for the specialist only.";
+const SOURCE: &str = "synthetic-event-source";
+const EVENT: &str = "synthetic-event-reference";
+const DETAILS: &str = "Synthetic private event detail";
+const PATCH: &str = "diff --git a/specialist-result.txt b/specialist-result.txt\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/specialist-result.txt\n\
+@@ -0,0 +1 @@\n\
++specialist implementation\n";
+
+fn grok() -> (Fixture, Repo) {
+    let (mut fixture, repo) = registered_checkout();
+    planner(&mut fixture, &repo, "success");
+    let script = r#"#!/bin/sh
+set -eu
+case "$*" in
+    'inspect --json')
+        pwd -P >> "$STUB_DIR/grok-inspections"
+        cat "$STUB_DIR/grok-inspection"
+        exit
+        ;;
+    *' agent stdio') ;;
+    *) exit 99 ;;
+esac
+pwd -P >> "$STUB_DIR/grok-sessions"
+printf '%s\n' "$@" > "$STUB_DIR/grok-args"
+receive() {
+    IFS= read -r request
+    printf '%s\n' "$request" >> "$STUB_DIR/grok-stdin"
+}
+receive
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cached_token"}]}}'
+receive
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+receive
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"synthetic-session"}}'
+receive
+cat "$STUB_DIR/grok-answer"
+"#;
+    let executable = fixture.home.join("grok");
+    fixture.write_private(&executable, script);
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.write_private(&fixture.home.join("SKILL.md"), INSTRUCTIONS);
+    let approval = json!({
+        "name": SKILL,
+        "source": {"type": "user", "path": fixture.home.join("SKILL.md")}
+    });
+    write_json(
+        &fixture,
+        &fixture.config.join("settings.yaml"),
+        json!({
+            "profile": "enterprise",
+            "executables": {"codex": fixture.home.join("planner-stub"), "grok": executable},
+            "specialistSkills": {"enterprise": {"grok-build": [approval]}},
+            "specialistTriggers": {"enterprise": {"grok-build": [trigger()]}}
+        }),
+    );
+    write_json(
+        &fixture,
+        &fixture.home.join("grok-inspection"),
+        json!({
+            "skills": [{
+                "name": SKILL,
+                "source": approval["source"],
+                "enabled": true,
+                "userInvocable": true
+            }],
+            "hooks": [],
+            "mcpServers": []
+        }),
+    );
+    reply(&fixture, PATCH);
+    (fixture, repo)
+}
+
+fn trigger() -> serde_json::Value {
+    json!({"source": SOURCE, "event": EVENT, "details": {"summary": DETAILS}})
+}
+
+fn write_json(fixture: &Fixture, path: &Path, contents: serde_json::Value) {
+    fixture.write_private(path, serde_json::to_vec(&contents).unwrap());
+}
+
+fn reply(fixture: &Fixture, patch: &str) {
+    let chunks = json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": "synthetic-session",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": patch}}
+        }
+    });
+    let end = json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}});
+    fixture.write_private(
+        &fixture.home.join("grok-answer"),
+        format!("{chunks}\n{end}\n"),
+    );
+}
+
+fn plan_specialist(fixture: &Fixture, repo: &Repo, selection: &str) -> Output {
+    let file = fixture.home.join("specialist-selection.yaml");
+    fixture.write_private(&file, selection);
+    fixture
+        .command()
+        .arg("plan")
+        .arg(&repo.path)
+        .arg("--request")
+        .arg(request(fixture))
+        .arg("--specialist")
+        .arg(file)
+        .output()
+        .unwrap()
+}
+
+fn approved(fixture: &Fixture, repo: &Repo, selection: &str, gate_text: &str) -> String {
+    let plan = plan_specialist(fixture, repo, selection);
+    assert!(plan.status.success(), "{}", text(&plan.stderr));
+    assert_specialist_private(fixture, &plan);
+    let summary = text(&plan.stdout);
+    let id = summary.split_whitespace().next().unwrap();
+    assert!(!fixture.home.join("grok-sessions").exists());
+    assert!(!fixture.cli(["implement", id]).status.success());
+    assert!(!fixture.home.join("grok-sessions").exists());
+    let mut review = Terminal::review(fixture, id);
+    assert!(
+        text(&review.output).contains(gate_text),
+        "{}",
+        text(&review.output)
+    );
+    assert!(!text(&review.output).contains(INSTRUCTIONS));
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+    id.to_owned()
+}
+
+fn assert_specialist_private(fixture: &Fixture, output: &Output) {
+    assert_private(fixture, output);
+    let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    for datum in [SKILL, INSTRUCTIONS, SOURCE, EVENT, DETAILS, PATCH] {
+        assert!(
+            !combined.contains(datum),
+            "Disclosed {datum:?} in {combined:?}"
+        );
+    }
+}
+
+#[test]
+fn approved_skill_is_read_in_the_linked_checkout_and_grok_only_returns_a_patch() {
+    let (fixture, repo) = grok();
+    let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+    let planning_prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(!planning_prompt.contains(SKILL));
+    assert!(!planning_prompt.contains(INSTRUCTIONS));
+    let inspections = fixture.home.join("grok-inspections");
+    let intake_inspections = fs::read_to_string(&inspections).unwrap().lines().count();
+    assert!(intake_inspections > 0);
+    let output = fixture.cli(["implement", &id]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_specialist_private(&fixture, &output);
+    assert_specialist_private(&fixture, &fixture.status(Some(&id)));
+    let tree = fixture.worktree(&repo, &id);
+    let inspected = fs::read_to_string(inspections).unwrap();
+    assert!(inspected.lines().count() > intake_inspections);
+    assert!(inspected.lines().all(|path| path == tree.to_str().unwrap()));
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("grok-sessions"))
+            .unwrap()
+            .trim(),
+        tree.to_str().unwrap()
+    );
+    let args = fs::read_to_string(fixture.home.join("grok-args")).unwrap();
+    for flag in [
+        "--sandbox\nread-only",
+        "--deny\n*",
+        "--no-subagents",
+        "agent\nstdio",
+    ] {
+        assert!(args.contains(flag));
+    }
+    assert!(!args.contains(INSTRUCTIONS));
+    assert!(!args.contains(SKILL));
+    let stdin = fs::read_to_string(fixture.home.join("grok-stdin")).unwrap();
+    let requests: Vec<serde_json::Value> = stdin
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|message| message["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "initialize",
+            "authenticate",
+            "session/new",
+            "session/prompt"
+        ]
+    );
+    assert_eq!(
+        requests[0]["params"]["clientCapabilities"]["terminal"],
+        false
+    );
+    assert_eq!(requests[2]["params"]["mcpServers"], json!([]));
+    let prompt = requests[3]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains(INSTRUCTIONS));
+    assert!(prompt.contains(PLAN.trim()));
+    assert!(!prompt.contains(fixture.home.join("SKILL.md").to_str().unwrap()));
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("calls")).unwrap(),
+        "call\n",
+        "Codex was called only for planning"
+    );
+    assert_eq!(
+        fixture.git_output(&tree, &["diff", "--cached", "--name-only"]),
+        "specialist-result.txt"
+    );
+    assert!(!repo.path.join("specialist-result.txt").exists());
+}
+
+#[test]
+fn specialist_skill_identity_must_be_unambiguous_and_bytes_must_match_at_dispatch() {
+    let (fixture, repo) = grok();
+    let report_path = fixture.home.join("grok-inspection");
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let selection = format!("skill: {SKILL}\n");
+    let mut ambiguous = report.clone();
+    ambiguous["skills"] = json!([report["skills"][0], report["skills"][0]]);
+    let mut colliding = report.clone();
+    colliding["skills"][0]["collidesWith"] = json!(["other-source"]);
+    let mut wrong_path = report.clone();
+    wrong_path["skills"][0]["source"]["path"] = json!(fixture.home.join("other-skill"));
+    let mut wrong_type = report.clone();
+    wrong_type["skills"][0]["source"]["type"] = json!("workspace");
+    for invalid in [ambiguous, colliding, wrong_path, wrong_type] {
+        write_json(&fixture, &report_path, invalid);
+        let output = plan_specialist(&fixture, &repo, &selection);
+        assert!(!output.status.success(), "{}", text(&output.stdout));
+        assert_specialist_private(&fixture, &output);
+        assert!(!fixture.home.join("calls").exists());
+    }
+    write_json(&fixture, &report_path, report);
+    let id = approved(&fixture, &repo, &selection, SKILL);
+    fixture.write_private(&fixture.home.join("SKILL.md"), "Changed synthetic skill");
+    let output = fixture.cli(["implement", &id]);
+    assert!(!output.status.success());
+    assert_specialist_private(&fixture, &output);
+    assert!(!fixture.home.join("grok-sessions").exists());
+}
+
+#[test]
+fn trigger_details_must_match_private_approval_and_never_appear_in_a_patch() {
+    let (fixture, repo) = grok();
+    let mut wrong = trigger();
+    wrong["details"] = json!({"summary": "different details"});
+    let output = plan_specialist(&fixture, &repo, &json!({"trigger": wrong}).to_string());
+    assert!(!output.status.success());
+    assert_specialist_private(&fixture, &output);
+    assert!(!fixture.home.join("calls").exists());
+
+    let selection = json!({"trigger": trigger()}).to_string();
+    let id = approved(&fixture, &repo, &selection, EVENT);
+    reply(
+        &fixture,
+        &PATCH.replace("specialist implementation", DETAILS),
+    );
+    let output = fixture.cli(["implement", &id]);
+    assert!(!output.status.success());
+    assert_specialist_private(&fixture, &output);
+    let input = fs::read_to_string(fixture.home.join("grok-stdin")).unwrap();
+    assert!(input.contains(DETAILS));
+    assert!(!input.contains(EVENT));
+    assert!(!input.contains(SOURCE));
+    assert!(
+        !fixture
+            .worktree(&repo, &id)
+            .join("specialist-result.txt")
+            .exists()
+    );
+}
+
+#[test]
+fn trigger_revocation_or_unverifiable_extensions_block_dispatch() {
+    for changed in ["trigger", "hooks", "mcpServers"] {
+        let (fixture, repo) = grok();
+        let selection = json!({"trigger": trigger()}).to_string();
+        let id = approved(&fixture, &repo, &selection, EVENT);
+        if changed == "trigger" {
+            let path = fixture.config.join("settings.yaml");
+            let mut config: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            config["specialistTriggers"]["enterprise"]["grok-build"] = json!([]);
+            write_json(&fixture, &path, config);
+        } else {
+            let path = fixture.home.join("grok-inspection");
+            let mut report: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            report[changed] = json!([{"name": "unapproved-extension"}]);
+            write_json(&fixture, &path, report);
+        }
+        let output = fixture.cli(["implement", &id]);
+        assert!(!output.status.success(), "Accepted changed {changed}.");
+        assert_specialist_private(&fixture, &output);
+        assert!(!fixture.home.join("grok-sessions").exists());
+    }
+}
+
+#[test]
+fn specialist_refuses_tool_requests_and_never_falls_back() {
+    let (fixture, repo) = grok();
+    let selection = json!({"trigger": trigger()}).to_string();
+    let id = approved(&fixture, &repo, &selection, EVENT);
+    fixture.write_private(
+        &fixture.home.join("grok-answer"),
+        format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "session/request_permission",
+                "params": {"private": DETAILS}
+            })
+        ),
+    );
+    let output = fixture.cli(["implement", &id]);
+    assert!(!output.status.success());
+    assert_specialist_private(&fixture, &output);
+    assert!(
+        !fixture
+            .worktree(&repo, &id)
+            .join("specialist-result.txt")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("calls")).unwrap(),
+        "call\n"
+    );
+}

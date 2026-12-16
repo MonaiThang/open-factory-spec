@@ -30,6 +30,70 @@ pub enum Decision {
     Stop,
 }
 
+fn read_specialist(db: &Connection, id: Uuid) -> Result<Option<crate::specialist::Selection>> {
+    if !has_table(db, "planning_attempts")? {
+        return Ok(None);
+    }
+    let marker: Option<String> = db
+        .query_row(
+            "SELECT tool FROM planning_attempts WHERE run_id=?",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let selection: Option<(String, String)> = if has_table(db, "specialist_runs")? {
+        db.query_row(
+            "SELECT selection,digest FROM specialist_runs WHERE run_id=?",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let required = marker.as_deref() == Some("codex-specialist");
+    ensure!(
+        required == selection.is_some(),
+        "Missing or unexpected specialist selection."
+    );
+    selection
+        .map(|(body, saved)| {
+            ensure!(
+                digest(format!("{id}\0{body}").as_bytes()) == saved,
+                "The specialist selection changed."
+            );
+            serde_json::from_str(&body).context("Invalid specialist selection.")
+        })
+        .transpose()
+}
+
+impl Store {
+    pub fn bind_specialist(
+        &mut self,
+        id: Uuid,
+        selection: &crate::specialist::Selection,
+    ) -> Result<()> {
+        let body = serde_json::to_string(selection)?;
+        let hash = digest(format!("{id}\0{body}").as_bytes());
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE planning_attempts SET tool='codex-specialist'
+            WHERE run_id=?1 AND profile='enterprise' AND tool='codex'
+            AND NOT EXISTS(SELECT 1 FROM plans WHERE run_id=?1)",
+            [id.to_string()],
+        )?;
+        ensure!(changed == 1, "Cannot bind the approved specialist route.");
+        insert_one(
+            &tx,
+            "INSERT INTO specialist_runs(run_id,selection,digest) VALUES(?,?,?)",
+            params![id.to_string(), body, hash],
+        )?;
+        tx.commit().context("Cannot save the specialist selection.")
+    }
+}
+
 pub enum WorktreeState {
     Unprepared,
     Preparing(PathBuf),
@@ -44,6 +108,7 @@ enum Submission<'a> {
 }
 
 pub struct Plan {
+    pub specialist: Option<crate::specialist::Selection>,
     pub id: Uuid,
     pub revision: i64,
     pub workflow: bool,
@@ -240,7 +305,7 @@ impl Store {
             &tx,
             "INSERT INTO planning_fallbacks (run_id, tool, reason)
              SELECT run_id, 'claude-code', ?1 FROM planning_attempts
-             WHERE run_id=?2 AND profile=?3 AND tool='codex' AND checkout=?4
+             WHERE run_id=?2 AND profile=?3 AND tool IN ('codex','codex-specialist') AND checkout=?4
                AND repository=?5 AND base=?6 AND request_sha256=?7
                AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2)",
             params![
@@ -411,7 +476,7 @@ impl Store {
                  SELECT p.run_id, p.profile, p.revision, p.digest, p.repository, p.base, ?, ?
                  FROM plans p JOIN planning_attempts a USING (run_id, profile, checkout, repository, base)
                  LEFT JOIN planning_fallbacks f ON f.run_id=p.run_id
-                 WHERE p.run_id=? AND p.revision=1 AND a.tool='codex' AND f.reason IS ?",
+                 WHERE p.run_id=? AND p.revision=1 AND a.tool IN ('codex','codex-specialist') AND f.reason IS ?",
                 params![tree.path.to_str(), tree.git_dir, id.to_string(), fallback.map(Outcome::name)],
             ).context("Cannot bind the planning checkout. No plan was submitted.")?;
             if let Some(reason) = fallback {
@@ -447,6 +512,7 @@ impl Store {
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
         let (snapshot, workflow) = self.plan_snapshot()?;
+        let specialist = read_specialist(&snapshot, id)?;
         let plan = snapshot
             .query_row(
                 &format!(
@@ -456,6 +522,7 @@ impl Store {
                 params![self.profile.name(), id.to_string()],
                 |row| {
                     Ok(Plan {
+                        specialist,
                         id,
                         revision: row.get("revision")?,
                         workflow: row.get("workflow")?,
@@ -692,9 +759,13 @@ impl Store {
             Decision::Revise(message) => ("revision_requested", Some(message)),
             Decision::Stop => ("stopped", None),
         };
-        // Compare and record in one statement. No database lock spans the terminal prompt.
-        let changed = self
-            .db
+        // The displayed selection and plan must still match at the gate.
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(
+            read_specialist(&tx, plan.id)? == plan.specialist,
+            "The specialist selection changed."
+        );
+        let changed = tx
             .execute(
                 "UPDATE plans SET state=?, feedback=?, decided_at=CURRENT_TIMESTAMP
              WHERE run_id=? AND revision=? AND profile=? AND state='pending'
@@ -714,6 +785,7 @@ impl Store {
             )
             .context("Cannot record the decision. Check status.")?;
         ensure!(changed == 1, "This review is stale. Check status.");
+        tx.commit().context("Cannot save the plan decision.")?;
         Ok(self.summary(plan.id, plan.revision, state, plan.workflow))
     }
 
