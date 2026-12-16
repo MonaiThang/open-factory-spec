@@ -43,6 +43,28 @@ fn planner_receives_the_checkout_and_base_from_intake() {
 }
 
 #[test]
+fn both_patch_routes_receive_the_approved_context_without_separate_feedback() {
+    let factory = factory();
+    let stages = &factory["blueprint"]["stages"];
+    for stage in ["implement", "automation"] {
+        let inputs = text(&stages[stage]["inputs"]).to_lowercase();
+        assert_contains(
+            &inputs,
+            &[
+                "approved plan revision",
+                "isolated checkout",
+                "pinned base revision",
+                "current staged diff",
+            ],
+        );
+        assert!(
+            !inputs.contains("feedback"),
+            "{stage} receives private feedback"
+        );
+    }
+}
+
+#[test]
 fn specialist_selection_is_confirmed_before_automation() {
     let factory = factory();
     let blueprint = &factory["blueprint"];
