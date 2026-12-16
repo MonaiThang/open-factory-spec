@@ -1,6 +1,8 @@
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -152,21 +154,80 @@ pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Resul
     Ok(())
 }
 
-// Disabling core.ignoreStat prevents new assume-unchanged bits, but does
-// not clear existing ones. Only an ordinary cached entry (H) is safe to
-// trust here. Read raw NUL-delimited records without retaining the listing.
-fn index_has_no_hidden_entries(mut entries: impl BufRead) -> Result<bool> {
+// Git status can ignore everything inside an uninitialised submodule.
+// Inspect the directory without following links or opening a nested repository.
+fn submodule_is_empty(root: &Path, name: &[u8]) -> Result<bool> {
+    #[cfg(unix)]
+    let relative = Path::new(std::ffi::OsStr::from_bytes(name));
+    #[cfg(windows)]
+    let relative = Path::new(std::str::from_utf8(name).context("Invalid submodule path.")?);
+
+    let mut path = root.to_owned();
+    for component in relative.components() {
+        let Component::Normal(part) = component else {
+            bail!("Invalid submodule path.");
+        };
+        path.push(part);
+        let info = path
+            .symlink_metadata()
+            .context("Cannot inspect a submodule directory.")?;
+        if !info.is_dir() {
+            return Ok(false);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Ok(false);
+            }
+        }
+    }
+    let mut contents = path
+        .read_dir()
+        .context("Cannot inspect a submodule directory.")?;
+    Ok(contents.next().is_none())
+}
+
+fn check_index_entry(root: &Path, entry: &[u8]) -> Result<()> {
+    // Disabling core.ignoreStat does not clear existing index flags.
+    let record = entry
+        .strip_prefix(b"H ")
+        .and_then(|record| record.strip_suffix(b"\0"))
+        .filter(|record| !record.is_empty())
+        .context(
+            "Git may hide local changes. Inspect the worktree index for assume-unchanged or skip-worktree entries.",
+        )?;
+    // With --stage, only the first tab separates the header from the raw path.
+    if let Some(gitlink) = record.strip_prefix(b"160000 ") {
+        let name = gitlink
+            .splitn(2, |&byte| byte == b'\t')
+            .nth(1)
+            .filter(|name| !name.is_empty())
+            .context("Missing submodule path in the worktree index.")?;
+        ensure!(
+            submodule_is_empty(root, name)?,
+            "The worktree has local changes. Inspect submodule directories before continuing."
+        );
+    }
+    Ok(())
+}
+
+fn check_index(root: &Path, mut entries: impl BufRead) -> Result<()> {
     let mut entry = Vec::new();
-    let mut visible = true;
+    let mut result = Ok(());
     while entries
         .read_until(0, &mut entry)
         .context("Cannot read the worktree index.")?
         != 0
     {
-        visible &= matches!(entry.as_slice(), [b'H', b' ', _, .., 0]);
+        // Drain the pipe even after an error so Git can finish writing large indexes.
+        if result.is_ok() {
+            result = check_index_entry(root, &entry);
+        }
         entry.clear();
     }
-    Ok(visible)
+    result
 }
 
 pub fn check_clean(path: &Path) -> Result<()> {
@@ -184,16 +245,12 @@ pub fn check_clean(path: &Path) -> Result<()> {
         status.is_empty(),
         "The worktree has local changes. Inspect it before continuing."
     );
-    let visible = run_git_with_reader(
-        git_command(path).args(["ls-files", "--cached", "-v", "-z"]),
+    let root = path.to_owned();
+    run_git_with_reader(
+        git_command(path).args(["ls-files", "--cached", "--stage", "-v", "-z"]),
         Duration::from_secs(60),
-        |stdout| index_has_no_hidden_entries(BufReader::new(stdout)),
-    )?;
-    ensure!(
-        visible,
-        "Git may hide local changes. Inspect the worktree index for assume-unchanged or skip-worktree entries."
-    );
-    Ok(())
+        move |stdout| check_index(&root, BufReader::new(stdout)),
+    )
 }
 
 // Only the built-in simulator supplies this small patch. The check reads
@@ -281,19 +338,41 @@ mod tests {
 
     #[test]
     fn checks_the_entire_index_listing_as_raw_nul_terminated_records() {
-        let mut listing = b"H file\nS name\xff\0".repeat(8192);
-        assert!(index_has_no_hidden_entries(listing.as_slice()).unwrap());
+        let root = Path::new(".");
+        let mut listing = b"H 100644 abc1234 0\tfile\nS name\xff\0".repeat(8192);
+        check_index(root, listing.as_slice()).unwrap();
         let end = listing.len();
         for record in [
-            b"h file\0".as_slice(),
-            b"S file\0",
-            b"s file\0",
+            b"h 100644 abc1234 0\tfile\0".as_slice(),
+            b"S 100644 abc1234 0\tfile\0",
+            b"s 100644 abc1234 0\tfile\0",
+            b"H 160000 abc1234 0\0",
+            b"H 160000 abc1234 0\t\0",
+            b"H \0",
             b"H truncated",
         ] {
             listing.truncate(end);
             listing.extend_from_slice(record);
-            assert!(!index_has_no_hidden_entries(listing.as_slice()).unwrap());
+            assert!(check_index(root, listing.as_slice()).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submodule_paths_preserve_tabs_and_newlines_and_reject_redirected_directories() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let module = root.join("vendor/with\ttab\nand newline");
+        std::fs::create_dir_all(&module).unwrap();
+        let entry = b"H 160000 abc1234 0\tvendor/with\ttab\nand newline\0";
+        check_index_entry(root, entry).unwrap();
+        symlink(&module, root.join("alias")).unwrap();
+        assert!(check_index_entry(root, b"H 160000 abc1234 0\talias\0").is_err());
+        symlink(root.join("vendor"), root.join("linked")).unwrap();
+        let indirect = b"H 160000 abc1234 0\tlinked/with\ttab\nand newline\0";
+        assert!(check_index_entry(root, indirect).is_err());
     }
 
     #[test]

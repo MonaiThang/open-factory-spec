@@ -130,7 +130,10 @@ The worktree shares Git metadata with the registered checkout and has its
 own files and index. Staged, unstaged and untracked changes in the original
 checkout stay there. The runner disables Git hooks and overrides configured
 content filters for preparation and status checks. Git LFS files remain
-pointers and submodules are not populated.
+pointers and submodules are not populated. Keep submodule directories in
+the linked worktree empty. Verification blocks local files, hidden entries,
+manually initialised submodules and redirected directories, even when
+`git status` reports a clean worktree. The runner leaves their contents intact.
 
 The runner requests a full linked checkout even when the source uses
 sparse checkout. Allow disk space for all tracked files. It overrides

@@ -122,6 +122,58 @@ fn prepare_rejects_ignored_files_in_an_unused_worktree() {
     assert_eq!(fs::read_to_string(path).unwrap(), "local settings");
 }
 
+#[test]
+fn local_files_in_an_uninitialised_submodule_block_worktree_verification() {
+    let (fixture, repo) = registered_checkout();
+    let module = "vendor/example module";
+    // A gitlink to an existing commit needs no clone or network access.
+    let commit = fixture.git_output(&repo.path, &["rev-parse", "HEAD"]);
+    fs::write(
+        repo.path.join(".gitmodules"),
+        format!("[submodule \"example\"]\n\tpath = {module}\n\turl = ../example.git\n"),
+    )
+    .unwrap();
+    fixture.git(&repo.path, &["add", ".gitmodules"]);
+    fixture.git(
+        &repo.path,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &commit,
+            module,
+        ],
+    );
+    fixture.commit(&repo.path, "track a submodule");
+    let id = fixture.approved_workflow(&repo);
+    let tree = fixture.worktree(&repo, &id);
+    let ready = fixture.cli(["prepare", &id]);
+    assert!(ready.status.success(), "{}", text(&ready.stderr));
+
+    let slot = tree.join(module);
+    fs::create_dir_all(&slot).unwrap();
+    let notes = slot.join("notes.txt");
+    fs::write(&notes, "owner notes").unwrap();
+    for command in ["resume", "prepare", "simulate"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            !result.status.success(),
+            "{command}: {}",
+            text(&result.stdout)
+        );
+        let error = text(&result.stderr);
+        assert!(error.contains("local changes"), "{error}");
+        assert!(!error.contains("example module"));
+        assert!(!error.contains(fixture.home.to_str().unwrap()));
+        assert_eq!(fs::read_to_string(&notes).unwrap(), "owner notes");
+    }
+
+    fs::rename(notes, fixture.home.join("saved-notes.txt")).unwrap();
+    let resumed = fixture.cli(["simulate", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+}
+
 fn tracked_checkout() -> (Fixture, Repo) {
     let (fixture, repo) = registered_checkout();
     fs::write(repo.path.join("notes.txt"), "original").unwrap();
