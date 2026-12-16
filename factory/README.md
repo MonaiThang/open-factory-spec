@@ -417,9 +417,10 @@ failure, missing executable or five-minute timeout blocks final approval.
 After interruption, inspect `status`. The runner never replays commands.
 
 When a check finishes or times out, the runner stops remaining processes
-in its Unix process group or Windows job. On Windows, a child started
-before the runner assigns the command to the job can outlive the check.
-Inspect any background services started by the build.
+in its Unix process group or Windows job. Windows builds made with Rust
+1.100 or later assign the command to the job before it starts running.
+With older compilers a child started during assignment can outlive the
+check. Inspect any background services started by the build.
 
 ## Decide on a live change
 

@@ -653,7 +653,7 @@ approval before installing tools or fetching dependencies.
 | --- | --- |
 | macOS | Check `xcode-select -p`. Install the Command Line Tools from step 1 if missing. |
 | Linux and WSL | Check `cc --version`. Install `build-essential` on Debian or Ubuntu, or `gcc` on Fedora. |
-| Native Windows | Use the MSVC Rust toolchain and Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK. |
+| Native Windows | Use the MSVC Rust toolchain and Visual Studio Build Tools with the Desktop development with C++ workload and Windows SDK. Prefer Rust 1.100 or later so [verification](README.md#verify-the-staged-change) can assign checks to a Windows job before they start. |
 
 Run the definition and runner tests together from the repository root.
 Cargo may download dependencies on the first run. Once the dependencies

@@ -148,8 +148,9 @@ pub fn run(path: &Path, check: &Check) -> Result<Evidence> {
 }
 
 #[cfg(windows)]
-fn check_job() -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn check_job(command: &mut Command) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::JobObjects::{
         CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -176,7 +177,31 @@ fn check_job() -> std::io::Result<std::os::windows::io::OwnedHandle> {
     if set == 0 {
         return Err(std::io::Error::last_os_error());
     }
+    // Rust 1.100 exposes the main thread handle. Keep the command suspended
+    // until it belongs to the job, before it can start any descendants.
+    if rustversion::cfg!(since(1.100)) {
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_SUSPENDED);
+    }
     Ok(job)
+}
+
+#[cfg(windows)]
+#[rustversion::since(1.100)]
+fn resume_check(child: &std::process::Child) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::ChildExt;
+    use windows_sys::Win32::System::Threading::ResumeThread;
+
+    // SAFETY: the main thread handle is borrowed from the live child.
+    // Exactly one suspension must have been lifted to start the command.
+    unsafe { ResumeThread(child.main_thread_handle().as_raw_handle()) == 1 }
+}
+
+#[cfg(windows)]
+#[rustversion::before(1.100)]
+fn resume_check(_: &std::process::Child) -> bool {
+    // Older compilers start the command immediately.
+    true
 }
 
 fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evidence> {
@@ -207,7 +232,7 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
         command.process_group(0);
     }
     #[cfg(windows)]
-    let job = match check_job() {
+    let job = match check_job(&mut command) {
         Ok(job) => job,
         Err(_) => return Ok(evidence(check, None, "Check could not start.")),
     };
@@ -220,12 +245,10 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
 
-        // The ordinary Command API cannot assign before the child starts.
-        // A child created in this brief interval may escape the job.
         // SAFETY: both handles remain valid for the duration of this call.
         let assigned =
             unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
-        if assigned == 0 {
+        if assigned == 0 || !resume_check(&child) {
             let _ = child.kill();
             let _ = child.wait();
             return Ok(evidence(check, None, "Check could not be contained."));
@@ -408,6 +431,22 @@ mod tests {
         assert!(!result.passed());
         assert_eq!(result.exit, None);
         assert_eq!(result.summary, "Check timed out.");
+    }
+
+    #[cfg(windows)]
+    #[rustversion::since(1.100)]
+    #[test]
+    fn windows_check_waits_for_job_assignment() {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.arg("--list").stdout(Stdio::null());
+        let _job = check_job(&mut command).unwrap();
+        let mut child = command.spawn().unwrap();
+        // Deliberately delay assignment. An unsuspended test binary can
+        // finish in this gap, leaving the runner unable to assign it.
+        let early_exit = child.wait_timeout(Duration::from_secs(1));
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(early_exit.unwrap().is_none());
     }
 
     #[cfg(windows)]
