@@ -1,0 +1,779 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
+use sha2::{Digest, Sha256};
+use unicode_general_category::{GeneralCategory, get_general_category};
+use uuid::Uuid;
+
+use crate::checkout::Target;
+use crate::private;
+use crate::settings::{Profile, Settings};
+use crate::worktree::{self, Prepared};
+
+mod change;
+mod simulation;
+
+const MAX_BYTES: u64 = 64 * 1024;
+
+pub enum Decision {
+    Approve,
+    Revise(String),
+    Stop,
+}
+
+pub enum WorktreeState {
+    Unprepared,
+    Preparing(PathBuf),
+    Ready(Prepared),
+}
+
+pub struct Plan {
+    pub id: Uuid,
+    pub revision: i64,
+    pub workflow: bool,
+    pub target: Target,
+    pub state: String,
+    pub decided_at: Option<String>,
+    pub feedback: Option<String>,
+    pub stopped_at: Option<String>,
+    bytes: Vec<u8>,
+    digest: String,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+// Keep the BOM and line endings in the saved bytes and their digest.
+pub fn display_text(bytes: &[u8]) -> Result<String> {
+    use GeneralCategory::*;
+    ensure!(
+        bytes.len() <= MAX_BYTES as usize,
+        "Plans must be at most 64 KiB."
+    );
+    let text = std::str::from_utf8(bytes).context("Plans must be UTF-8.")?;
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n");
+    ensure!(!text.trim().is_empty(), "Provide a non-empty plan.");
+    ensure!(
+        text.chars().all(|c| matches!(c, ' ' | '\t' | '\n')
+            || !matches!(
+                get_general_category(c),
+                Control
+                    | Format
+                    | Surrogate
+                    | PrivateUse
+                    | Unassigned
+                    | LineSeparator
+                    | ParagraphSeparator
+                    | SpaceSeparator
+            )),
+        "Remove control or invisible characters from the plan."
+    );
+    Ok(text)
+}
+
+impl Plan {
+    pub fn verify_saved_approval(&self) -> Result<()> {
+        ensure!(
+            self.workflow && self.state == "approved",
+            "An approved workflow plan is required."
+        );
+        self.text()?;
+        ensure!(self.decided_at.is_some(), "Missing decision timestamp.");
+        Ok(())
+    }
+
+    pub fn text(&self) -> Result<String> {
+        ensure!(
+            digest(&self.bytes) == self.digest,
+            "The stored plan failed its integrity check."
+        );
+        display_text(&self.bytes)
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+pub struct Store {
+    db: Connection,
+    profile: Profile,
+}
+
+// Statement::insert requires exactly one row, even if a trigger silently
+// skips the write. Propagate the error before committing any related rows.
+fn insert_one(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<()> {
+    tx.prepare(sql)?.insert(params)?;
+    Ok(())
+}
+
+fn has_table(db: &Connection, table: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+        [table],
+        |row| row.get(0),
+    )
+    .context("Cannot check the private database schema.")
+}
+
+impl Store {
+    pub fn open(settings: &Settings, initialise: bool) -> Result<Self> {
+        let profile = settings.profile;
+        let file = private::prepare_database(&settings.state, profile.name(), initialise)?;
+        let db = Connection::open_with_flags(
+            file,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Cannot open the private database.")?;
+        if initialise {
+            db.execute_batch(include_str!("schema.sql"))
+                .context("Cannot initialise plan storage.")?;
+        }
+        Ok(Self { db, profile })
+    }
+
+    pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
+        self.submit(Uuid::new_v4(), 1, target, path, workflow, None)
+    }
+
+    pub fn revise(&mut self, previous: &Plan, path: &Path) -> Result<String> {
+        self.submit(
+            previous.id,
+            previous.revision + 1,
+            &previous.target,
+            path,
+            previous.workflow,
+            None,
+        )
+    }
+
+    pub fn revise_change(
+        &mut self,
+        previous: &Plan,
+        tree: &Prepared,
+        path: &Path,
+    ) -> Result<String> {
+        self.submit(
+            previous.id,
+            previous.revision + 1,
+            &previous.target,
+            path,
+            true,
+            Some((previous, tree)),
+        )
+    }
+
+    fn submit(
+        &mut self,
+        id: Uuid,
+        revision: i64,
+        target: &Target,
+        path: &Path,
+        workflow: bool,
+        change_request: Option<(&Plan, &Prepared)>,
+    ) -> Result<String> {
+        let mut bytes = Vec::new();
+        private::open_plan(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .context("Cannot read plan file.")?;
+        display_text(&bytes)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open plan storage for update.")?;
+        let predecessor = if let Some((previous, tree)) = change_request {
+            let report = change::current(&tx, self.profile, previous, tree)?;
+            ensure!(
+                report
+                    .change
+                    .is_some_and(|review| review.state == "revision_requested"),
+                "A new plan requires a revision request."
+            );
+            "approved"
+        } else {
+            "revision_requested"
+        };
+        // A stop can win while the replacement is being read. Check the
+        // predecessor in the same write that claims the next revision.
+        let inserted = tx
+            .execute(
+                "INSERT INTO plans
+                 (run_id, revision, profile, checkout, repository, base, plan, digest)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                 WHERE ?2=1 OR EXISTS (
+                     SELECT 1 FROM plans WHERE run_id=?1 AND revision=?2-1 AND profile=?3
+                     AND state=?9 AND checkout=?4 AND repository=?5 AND base=?6
+                 )",
+                params![
+                    id.to_string(),
+                    revision,
+                    self.profile.name(),
+                    target.path,
+                    target.repository,
+                    target.base,
+                    bytes,
+                    digest(&bytes),
+                    predecessor
+                ],
+            )
+            .context("Cannot save this revision. Check the current run status.")?;
+        ensure!(
+            inserted == 1,
+            "This revision request is stale. Check status."
+        );
+        if revision > 1 && workflow && has_table(&tx, "worktrees")? {
+            // Advance only the active plan pointer. The original Git registration,
+            // approvals, dispatches, checks and review records stay intact.
+            let updated = tx
+                .execute(
+                    "UPDATE worktrees SET revision=?1, digest=?2
+                 WHERE run_id=?3 AND revision=?1-1 AND profile=?4 AND repository=?5 AND base=?6
+                   AND git_dir IS NOT NULL
+                   AND digest=(SELECT digest FROM plans WHERE run_id=?3 AND revision=?1-1)",
+                    params![
+                        revision,
+                        digest(&bytes),
+                        id.to_string(),
+                        self.profile.name(),
+                        target.repository,
+                        target.base
+                    ],
+                )
+                .context("Cannot retain the worktree for the new revision.")?;
+            ensure!(
+                change_request.is_none() || updated == 1,
+                "The reviewed worktree changed."
+            );
+        }
+        if revision == 1 && workflow {
+            // Older databases gain the empty table on first use. Never enrol
+            // existing runs, even when a manual plan is revised or approved.
+            tx.execute_batch(include_str!("schema.sql"))
+                .context("Cannot initialise workflow storage.")?;
+            insert_one(
+                &tx,
+                "INSERT INTO workflow_runs (run_id, profile) VALUES (?, ?)",
+                params![id.to_string(), self.profile.name()],
+            )
+            .context("Cannot save workflow. No plan was submitted.")?;
+        }
+        tx.commit().context("Cannot save the plan. Check status.")?;
+        Ok(self.summary(id, revision, "pending", workflow))
+    }
+
+    // The first workflow may add the table concurrently. Read the schema and
+    // plans in one snapshot so a new workflow cannot appear as a manual run.
+    fn plan_snapshot(&self) -> Result<(Transaction<'_>, &'static str)> {
+        let snapshot = self
+            .db
+            .unchecked_transaction()
+            .context("Cannot open plan snapshot.")?;
+        let column = if has_table(&snapshot, "workflow_runs")? {
+            "EXISTS(SELECT 1 FROM workflow_runs w WHERE w.run_id=p.run_id AND w.profile=p.profile)"
+        } else {
+            "0"
+        };
+        Ok((snapshot, column))
+    }
+
+    pub fn latest(&self, id: Uuid) -> Result<Plan> {
+        let (snapshot, workflow) = self.plan_snapshot()?;
+        snapshot
+            .query_row(
+                &format!(
+                    "SELECT p.*, {workflow} AS workflow FROM plans p
+                     WHERE profile=? AND run_id=? ORDER BY revision DESC LIMIT 1"
+                ),
+                params![self.profile.name(), id.to_string()],
+                |row| {
+                    Ok(Plan {
+                        id,
+                        revision: row.get("revision")?,
+                        workflow: row.get("workflow")?,
+                        target: Target {
+                            path: row.get("checkout")?,
+                            repository: row.get("repository")?,
+                            base: row.get("base")?,
+                        },
+                        bytes: row.get("plan")?,
+                        digest: row.get("digest")?,
+                        state: row.get("state")?,
+                        decided_at: row.get("decided_at")?,
+                        feedback: row.get("feedback")?,
+                        // Older databases remain readable without an upgrade on read.
+                        stopped_at: match row.get("stopped_at") {
+                            Err(rusqlite::Error::InvalidColumnName(_)) => None,
+                            result => result?,
+                        },
+                    })
+                },
+            )
+            .optional()
+            .context("Cannot read the private database.")?
+            .context("Unknown run in this profile.")
+    }
+
+    pub fn stop_revision_request(&mut self, plan: &Plan) -> Result<String> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open the revision request for update.")?;
+        // Upgrade an existing database only when it needs the second timestamp.
+        let has_stop_time: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('plans') WHERE name='stopped_at')",
+                [],
+                |row| row.get(0),
+            )
+            .context("Cannot check plan storage.")?;
+        if !has_stop_time {
+            tx.execute("ALTER TABLE plans ADD COLUMN stopped_at TEXT", [])
+                .context("Cannot update plan storage.")?;
+        }
+        let changed = tx
+            .execute(
+                "UPDATE plans SET state='stopped', stopped_at=CURRENT_TIMESTAMP
+                 WHERE run_id=?1 AND revision=?2 AND profile=?3 AND state='revision_requested'
+                   AND plan=?4 AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8
+                   AND decided_at=?9 AND feedback IS ?10
+                   AND NOT EXISTS (
+                       SELECT 1 FROM plans WHERE run_id=?1 AND profile=?3 AND revision>?2
+                   )",
+                params![
+                    plan.id.to_string(),
+                    plan.revision,
+                    self.profile.name(),
+                    plan.bytes,
+                    plan.digest,
+                    plan.target.path,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.decided_at,
+                    plan.feedback
+                ],
+            )
+            .context("Cannot stop the revision request. Check status.")?;
+        ensure!(changed == 1, "This review is stale. Check status.");
+        tx.commit()
+            .context("Cannot save the stop decision. Check status.")?;
+        Ok(self.summary(plan.id, plan.revision, "stopped", plan.workflow))
+    }
+
+    pub fn worktree(&self, plan: &Plan, initial: &Path) -> Result<WorktreeState> {
+        // Read pre-worktree databases without upgrading them on resume.
+        let snapshot = self
+            .db
+            .unchecked_transaction()
+            .context("Cannot read worktree state.")?;
+        if !has_table(&snapshot, "worktrees")? {
+            return Ok(WorktreeState::Unprepared);
+        }
+        let record = snapshot
+            .query_row(
+                "SELECT profile=? AND revision=? AND digest=? AND repository=?
+                     AND base=?, path, git_dir
+                 FROM worktrees WHERE run_id=?",
+                params![
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.id.to_string()
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .context("Cannot read worktree state.")?;
+        let Some((matches, saved, git_dir)) = record else {
+            return Ok(WorktreeState::Unprepared);
+        };
+        ensure!(
+            matches,
+            "The worktree reservation differs from the approved plan."
+        );
+        let path = worktree::saved_destination(initial, &saved)?;
+        match git_dir {
+            None => Ok(WorktreeState::Preparing(path)),
+            Some(git_dir) => Ok(WorktreeState::Ready(Prepared { path, git_dir })),
+        }
+    }
+
+    pub fn reserve_worktree(&mut self, plan: &Plan, path: &Path) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open worktree storage.")?;
+        tx.execute_batch(include_str!("schema.sql"))
+            .context("Cannot initialise worktree storage.")?;
+        let inserted = tx
+            .execute(
+                "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
+                 SELECT run_id, profile, revision, digest, repository, base, ?1
+                 FROM plans JOIN workflow_runs USING (run_id, profile)
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state='approved'
+                   AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
+                   AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?4)",
+                params![
+                    path.to_str().context("Worktree path must be UTF-8.")?,
+                    plan.id.to_string(),
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.path,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.decided_at
+                ],
+            )
+            .context("Cannot reserve the worktree. Check resume before retrying.")?;
+        ensure!(inserted == 1, "This approval is stale. Check status.");
+        tx.commit().context("Cannot save the worktree reservation.")
+    }
+
+    // Save the new destination before Git starts. An interrupted retry must
+    // resume at that same path, and can never replace a ready worktree.
+    pub fn retry_worktree(&self, plan: &Plan, previous: &Path, next: &Path) -> Result<()> {
+        let updated = self
+            .db
+            .execute(
+                "UPDATE worktrees SET path=?1
+                 WHERE run_id=?2 AND path=?3 AND git_dir IS NULL AND profile=?4
+                   AND revision=?5 AND digest=?6 AND repository=?7 AND base=?8
+                   AND EXISTS (
+                       SELECT 1 FROM plans JOIN workflow_runs USING (run_id, profile)
+                       WHERE run_id=?2 AND profile=?4 AND revision=?5 AND digest=?6
+                         AND repository=?7 AND base=?8 AND checkout=?9
+                         AND state='approved' AND decided_at=?10 AND plan=?11
+                   )
+                   AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?5)",
+                params![
+                    next.to_str(),
+                    plan.id.to_string(),
+                    previous.to_str(),
+                    self.profile.name(),
+                    plan.revision,
+                    plan.digest,
+                    plan.target.repository,
+                    plan.target.base,
+                    plan.target.path,
+                    plan.decided_at,
+                    plan.bytes
+                ],
+            )
+            .context("Cannot reserve a replacement worktree.")?;
+        ensure!(
+            updated == 1,
+            "The worktree reservation changed. Check resume."
+        );
+        Ok(())
+    }
+
+    pub fn finish_worktree(&self, plan: &Plan, path: &Path, git_dir: &str) -> Result<()> {
+        let updated = self
+            .db
+            .execute(
+                "UPDATE worktrees SET git_dir=?1
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND path=?5 AND digest=?6
+                   AND (git_dir IS NULL OR git_dir=?1)",
+                params![
+                    git_dir,
+                    plan.id.to_string(),
+                    self.profile.name(),
+                    plan.revision,
+                    path.to_str().context("Worktree path must be UTF-8.")?,
+                    plan.digest
+                ],
+            )
+            .context(
+                "Cannot save worktree readiness. Retry prepare to verify the existing checkout.",
+            )?;
+        ensure!(
+            updated == 1,
+            "The worktree reservation has changed. Check resume."
+        );
+        Ok(())
+    }
+
+    pub fn decide(&self, plan: &Plan, decision: Decision) -> Result<String> {
+        let (state, feedback) = match decision {
+            Decision::Approve => ("approved", None),
+            Decision::Revise(message) => ("revision_requested", Some(message)),
+            Decision::Stop => ("stopped", None),
+        };
+        // Compare and record in one statement. No database lock spans the terminal prompt.
+        let changed = self
+            .db
+            .execute(
+                "UPDATE plans SET state=?, feedback=?, decided_at=CURRENT_TIMESTAMP
+             WHERE run_id=? AND revision=? AND profile=? AND state='pending'
+               AND plan=? AND digest=? AND checkout=? AND repository=? AND base=?",
+                params![
+                    state,
+                    feedback,
+                    plan.id.to_string(),
+                    plan.revision,
+                    self.profile.name(),
+                    plan.bytes,
+                    plan.digest,
+                    plan.target.path,
+                    plan.target.repository,
+                    plan.target.base
+                ],
+            )
+            .context("Cannot record the decision. Check status.")?;
+        ensure!(changed == 1, "This review is stale. Check status.");
+        Ok(self.summary(plan.id, plan.revision, state, plan.workflow))
+    }
+
+    pub fn summary(&self, id: Uuid, revision: i64, state: &str, workflow: bool) -> String {
+        let suffix = if workflow { "  workflow" } else { "" };
+        format!(
+            "{id}  {}  revision {revision}  {state}{suffix}",
+            self.profile.name()
+        )
+    }
+
+    pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
+        // Finish the read transaction before a slow terminal or pipe can block a writer.
+        let (snapshot, workflow) = self.plan_snapshot()?;
+        let change = if has_table(&snapshot, "change_reviews")? {
+            "(SELECT state FROM change_reviews WHERE run_id=p.run_id AND revision=p.revision)"
+        } else {
+            "NULL"
+        };
+        let unpatched = if has_table(&snapshot, "simulation_dispatches")?
+            && has_table(&snapshot, "simulations")?
+        {
+            "(SELECT attempts_sha256 FROM simulation_dispatches
+              WHERE run_id=p.run_id AND revision=p.revision
+                AND NOT EXISTS (SELECT 1 FROM simulations
+                                WHERE run_id=p.run_id AND revision=p.revision))"
+        } else {
+            "NULL"
+        };
+        let stop = if has_table(&snapshot, "implementation_stops")? {
+            "(SELECT attempts_sha256 FROM implementation_stops
+              WHERE run_id=p.run_id AND revision=p.revision)"
+        } else {
+            "NULL"
+        };
+        let sql = format!(
+            "SELECT run_id, revision, state, {workflow}, {change}, {unpatched}, {stop} FROM plans p
+             WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
+               AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
+             ORDER BY rowid DESC"
+        );
+        let summaries = snapshot
+            .prepare(&sql)
+            .context("Cannot query run status.")?
+            .query_map(
+                params![self.profile.name(), id.map(|v| v.to_string())],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, bool>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                    ))
+                },
+            )
+            .context("Cannot read run status.")?
+            .map(|row| {
+                let (raw, revision, state, workflow, change, unpatched, stop) =
+                    row.context("Invalid stored run.")?;
+                let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
+                let mut summary = self.summary(id, revision, &state, workflow);
+                if let Some(pause) = simulation::implementation_pause(unpatched, stop)? {
+                    let state = if pause.stopped { "stopped" } else { "paused" };
+                    summary.push_str(&format!("  simulated implementation {state}"));
+                } else if let Some(change) = change {
+                    ensure!(
+                        matches!(
+                            change.as_str(),
+                            "approved" | "stopped" | "revision_requested" | "pending" | "paused"
+                        ),
+                        "Unknown change state."
+                    );
+                    summary.push_str(&format!("  simulated change {change}"));
+                }
+                Ok(summary)
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        if summaries.is_empty() {
+            ensure!(id.is_none(), "Unknown run in this profile.");
+            return Ok(vec![format!("No runs in {}.", self.profile.name())]);
+        }
+        Ok(summaries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn private_directory() -> tempfile::TempDir {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        }
+        #[cfg(not(unix))]
+        tempfile::tempdir().unwrap()
+    }
+
+    fn connect(database: &Path) -> Store {
+        Store {
+            db: Connection::open(database).unwrap(),
+            profile: Profile::Enterprise,
+        }
+    }
+
+    #[test]
+    fn status_cannot_mislabel_the_first_workflow_during_a_legacy_upgrade() {
+        let tmp = private_directory();
+        let database = tmp.path().join("runs.sqlite3");
+        let mut writer = connect(&database);
+        writer
+            .db
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        writer.db.execute_batch(include_str!("schema.sql")).unwrap();
+        writer.db.execute("DROP TABLE workflow_runs", []).unwrap();
+        let reader = connect(&database);
+        let (snapshot, column) = reader.plan_snapshot().unwrap();
+
+        // The first workflow commits between schema discovery and reading plans.
+        let target = Target {
+            path: "checkout".into(),
+            repository: "github/acme/demo".into(),
+            base: "a".repeat(40),
+        };
+        let plan = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+        std::fs::write(plan.path(), "proposal").unwrap();
+        let path = dunce::canonicalize(plan.path()).unwrap();
+        let summary = writer.start(&target, &path, true).unwrap();
+
+        let visible = snapshot
+            .query_row(&format!("SELECT {column} FROM plans p"), [], |row| {
+                row.get::<_, bool>(0)
+            })
+            .optional()
+            .unwrap();
+        assert_eq!(visible, None);
+        drop(snapshot);
+        assert!(summary.ends_with("workflow"));
+        assert_eq!(reader.status(None).unwrap(), [summary]);
+    }
+
+    #[test]
+    fn stopping_a_legacy_request_prevents_a_concurrent_replacement() {
+        let tmp = private_directory();
+        let database = tmp.path().join("runs.sqlite3");
+        let mut submitter = connect(&database);
+        submitter
+            .db
+            .execute_batch(include_str!("schema.sql"))
+            .unwrap();
+        // Simulate the schema used by the Python and earlier Rust runners.
+        submitter
+            .db
+            .execute("ALTER TABLE plans DROP COLUMN stopped_at", [])
+            .unwrap();
+        let id = Uuid::new_v4();
+        submitter
+            .db
+            .execute(
+                "INSERT INTO plans
+                 (run_id, revision, profile, checkout, repository, base, plan, digest,
+                  state, decided_at, feedback)
+                 VALUES (?, 1, 'enterprise', 'checkout', 'github/acme/demo', ?, ?, ?,
+                         'revision_requested', '2025-01-02 03:04:05', 'Add tests')",
+                params![
+                    id.to_string(),
+                    "a".repeat(40),
+                    b"proposal",
+                    digest(b"proposal")
+                ],
+            )
+            .unwrap();
+
+        let file = tempfile::NamedTempFile::new_in(tmp.path()).unwrap();
+        std::fs::write(file.path(), "replacement").unwrap();
+        let path = dunce::canonicalize(file.path()).unwrap();
+        let previous = submitter.latest(id).unwrap();
+        let mut reviewer = connect(&database);
+        let snapshot = reviewer.latest(id).unwrap();
+        reviewer.stop_revision_request(&snapshot).unwrap();
+        assert!(reviewer.stop_revision_request(&snapshot).is_err());
+        let error = submitter.revise(&previous, &path).unwrap_err();
+        assert!(error.to_string().contains("stale"));
+        let stopped = submitter.latest(id).unwrap();
+        assert_eq!(stopped.state, "stopped");
+        assert_eq!(stopped.revision, 1);
+        assert_eq!(stopped.feedback.as_deref(), Some("Add tests"));
+        assert_eq!(stopped.decided_at.as_deref(), Some("2025-01-02 03:04:05"));
+        assert!(stopped.stopped_at.is_some());
+    }
+
+    #[test]
+    fn display_accepts_a_single_leading_utf8_bom() {
+        assert_eq!(
+            display_text("\u{feff}Review café\r\n\tdone".as_bytes()).unwrap(),
+            "Review café\n\tdone"
+        );
+        for invalid in [
+            "\u{feff}",
+            "\u{feff} \r\n",
+            "\u{feff}\u{feff}plan",
+            "plan\u{feff}text",
+            "plan\n\u{feff}text",
+        ] {
+            assert!(display_text(invalid.as_bytes()).is_err(), "{invalid:?}");
+        }
+
+        let mut bytes = "\u{feff}".as_bytes().to_vec();
+        bytes.resize(MAX_BYTES as usize, b'a');
+        assert!(display_text(&bytes).is_ok());
+        bytes.push(b'a');
+        assert!(display_text(&bytes).is_err());
+    }
+
+    #[test]
+    fn validation_preserves_utf8_and_limits_untrusted_terminal_text() {
+        assert_eq!(
+            display_text("Review café\r\n\tdone".as_bytes()).unwrap(),
+            "Review café\n\tdone"
+        );
+        assert!(display_text(&vec![b'a'; 65536]).is_ok());
+        for value in ["\t\n", "a\rb", "a\u{202e}b", "a\x1b[2J", "a\u{200b}"] {
+            assert!(display_text(value.as_bytes()).is_err());
+        }
+    }
+}

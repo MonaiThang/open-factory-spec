@@ -1,0 +1,11 @@
+routes:
+  researcher: [rovo-dev]
+  planner: [codex, claude-code]
+  implementer: [codex, claude-code]
+  automation: [grok-build]
+  reviewer: [claude-code, codex]
+
+retryBy: tool
+review: different-tool
+models:
+  source: native

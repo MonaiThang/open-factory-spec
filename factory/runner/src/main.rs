@@ -1,0 +1,347 @@
+//! Local plan review and workflow recovery. No operation dispatches a worker.
+
+mod change_review;
+mod checkout;
+mod failover;
+mod private;
+mod settings;
+mod simulation;
+mod store;
+mod worktree;
+
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use settings::Settings;
+use store::{Decision, Plan, Store};
+use uuid::Uuid;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Review local factory plans and resume saved workflows"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Check the registered repositories and initialise private SQLite state.
+    Init,
+    /// Save the first plan for a registered checkout.
+    Start {
+        checkout: PathBuf,
+        #[arg(long)]
+        plan: PathBuf,
+        /// Enable recovery with resume. Approval still stops before execution.
+        #[arg(long)]
+        workflow: bool,
+    },
+    /// List run states without displaying private plans or checkout paths.
+    Status { run_id: Option<Uuid> },
+    /// Review a pending plan or stop an outstanding revision request in a terminal.
+    Review { run_id: Uuid },
+    /// Review a simulated patch, stop a paused implementation or close a change revision request.
+    ReviewChange {
+        run_id: Uuid,
+        /// Rehearse reviewer outcomes in eligible route order.
+        #[arg(long, value_delimiter = ',')]
+        outcomes: Vec<failover::Outcome>,
+    },
+    /// Reopen a workflow's pending review or report its saved checkpoint.
+    Resume { run_id: Uuid },
+    /// Prepare or verify a detached worktree for an approved workflow.
+    Prepare { run_id: Uuid },
+    /// Check a simulated patch without applying it or calling an agent.
+    Simulate {
+        run_id: Uuid,
+        /// Rehearse comma-separated implementation outcomes in route order.
+        #[arg(long, value_delimiter = ',')]
+        outcomes: Vec<failover::Outcome>,
+    },
+    /// Submit a replacement after the owner requested a revision.
+    Revise {
+        run_id: Uuid,
+        #[arg(long)]
+        plan: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse().command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            // Underlying errors can include YAML content, Git URLs or local paths.
+            let _ = writeln!(io::stderr().lock(), "{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(command: Command) -> Result<()> {
+    let settings = Settings::load()?;
+    let confirmation = match command {
+        Command::Init => {
+            let count = settings.verify_all()?;
+            Store::open(&settings, true)?;
+            format!(
+                "{} ready. Verified {count} checkouts.",
+                settings.profile.name()
+            )
+        }
+        Command::Start {
+            checkout,
+            plan,
+            workflow,
+        } => {
+            let target = settings.target(&checkout)?;
+            Store::open(&settings, false)?.start(&target, &plan, workflow)?
+        }
+        Command::Status { run_id } => {
+            let summaries = Store::open(&settings, false)?.status(run_id)?;
+            return show_status(&summaries);
+        }
+        Command::Prepare { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            let tree = worktree::prepare(&settings, &mut store, &plan)?;
+            format!(
+                "{run_id}  revision {}  {}",
+                plan.revision,
+                tree.summary(&plan)
+            )
+        }
+        Command::Simulate { run_id, outcomes } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            let result = simulation::run(&settings, &mut store, &plan, &outcomes)?;
+            let summary = format!("{run_id}  revision {}  {}", plan.revision, result.summary());
+            ensure!(result.passed(), "{summary}");
+            summary
+        }
+        Command::ReviewChange { run_id, outcomes } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            return change_review::run(&settings, &mut store, &plan, &outcomes);
+        }
+        Command::Review { run_id } | Command::Resume { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            if matches!(command, Command::Resume { .. }) {
+                return resume(&settings, &mut store, plan);
+            }
+            return review(&settings, &mut store, plan);
+        }
+        Command::Revise { run_id, plan } => {
+            let mut store = Store::open(&settings, false)?;
+            let previous = store.latest(run_id)?;
+            if previous.workflow && previous.state == "approved" {
+                let tree = simulation::prepared(&settings, &store, &previous)?;
+                store.revise_change(&previous, &tree, &plan)?
+            } else {
+                ensure!(
+                    previous.state == "revision_requested",
+                    "A new plan requires a revision request."
+                );
+                settings.verify_target(&previous.target)?;
+                store.revise(&previous, &plan)?
+            }
+        }
+    };
+    confirm(&confirmation);
+    Ok(())
+}
+
+fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
+    ensure!(
+        plan.workflow,
+        "This run is for plan review only. Use review or start a new run with --workflow."
+    );
+    let checkpoint = match plan.state.as_str() {
+        "pending" | "revision_requested" => return review(settings, store, plan),
+        "approved" => match worktree::checkpoint(settings, store, &plan)? {
+            worktree::Checkpoint::Paused(reason) => reason.to_owned(),
+            worktree::Checkpoint::Historical(tree) => {
+                let report = store.recorded_decision(&plan, &tree)?;
+                format!("{}\n{}", change_review::HISTORY_NOTICE, report.summary())
+            }
+            worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
+                Some(result) => result.summary(),
+                None => {
+                    "Isolated worktree ready. Run simulate to rehearse a change. No agent has run."
+                        .to_owned()
+                }
+            },
+        },
+        "stopped" => "This workflow is closed.".to_owned(),
+        _ => anyhow::bail!("Unknown workflow state."),
+    };
+    show_status(&[
+        store.summary(plan.id, plan.revision, &plan.state, plan.workflow),
+        checkpoint,
+    ])
+}
+
+// The write has already committed. Only repeat the non-private summary on stderr.
+fn confirm(summary: &str) {
+    let mut output = io::stdout().lock();
+    if writeln!(output, "{summary}")
+        .and_then(|()| output.flush())
+        .is_err()
+    {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "Changes saved. Could not write to stdout. Check status before retrying.\n{summary}"
+        );
+    }
+}
+
+fn show_status(summaries: &[String]) -> Result<()> {
+    let mut output = io::stdout().lock();
+    let result = summaries
+        .iter()
+        .try_for_each(|line| writeln!(output, "{line}"))
+        .and_then(|()| output.flush());
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.context("Cannot display run status."),
+    }
+}
+
+fn prompt(input: &mut impl BufRead, output: &mut impl Write, message: &str) -> Result<String> {
+    write!(output, "{message}")
+        .and_then(|()| output.flush())
+        .context("Cannot display the review prompt.")?;
+    let mut response = String::new();
+    let count = input
+        .read_line(&mut response)
+        .context("Cannot read the decision.")?;
+    ensure!(
+        count != 0 && response.ends_with('\n'),
+        "No decision recorded."
+    );
+    Ok(response.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+fn show_decision(output: &mut impl Write, plan: &Plan) -> Result<()> {
+    let time = plan
+        .decided_at
+        .as_deref()
+        .context("Missing decision timestamp.")?;
+    if let Some(feedback) = &plan.feedback {
+        writeln!(
+            output,
+            "Revision requested at {time} UTC.\nFeedback {feedback:?}"
+        )
+        .context("Cannot display feedback.")?;
+    } else {
+        writeln!(output, "Decision recorded at {time} UTC.")
+            .context("Cannot display the decision.")?;
+    }
+    if let Some(stopped) = &plan.stopped_at {
+        writeln!(output, "Run stopped at {stopped} UTC.")
+            .context("Cannot display the decision.")?;
+    }
+    output.flush().context("Cannot display the decision.")
+}
+
+fn ask_decision(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    allow_approval: bool,
+) -> Result<Decision> {
+    let choices = if allow_approval {
+        "Type approve, revise or stop > "
+    } else {
+        "Type revise or stop > "
+    };
+    match prompt(input, output, choices)?.as_str() {
+        "approve" if allow_approval => Ok(Decision::Approve),
+        "stop" => Ok(Decision::Stop),
+        "revise" => {
+            let feedback = prompt(input, output, "What needs to change? ")?;
+            ensure!(
+                !feedback.trim().is_empty(),
+                "Revision feedback is required. No decision recorded."
+            );
+            Ok(Decision::Revise(feedback.trim().to_owned()))
+        }
+        _ => anyhow::bail!("No decision recorded."),
+    }
+}
+
+fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
+    ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "Review requires an interactive terminal for input and output."
+    );
+    let text = plan.text()?;
+    let mut output = io::stdout().lock();
+    let summary = store.summary(plan.id, plan.revision, &plan.state, plan.workflow);
+    writeln!(
+        output,
+        "{summary}\nRepository {:?} at {:?}\nBase {}\nPlan SHA-256 {}\n\n\
+         --- Saved plan ---\n{text}\n--- End of plan ---\n",
+        plan.target.repository,
+        plan.target.path,
+        plan.target.base,
+        plan.digest()
+    )
+    .context("Cannot display the saved plan.")?;
+    if plan.state != "pending" {
+        show_decision(&mut output, &plan)?;
+        if plan.state != "revision_requested" {
+            return Ok(());
+        }
+        let response = prompt(
+            &mut io::stdin().lock(),
+            &mut output,
+            "Press Enter to keep the request open or type stop > ",
+        )?;
+        if response.is_empty() {
+            return Ok(());
+        }
+        ensure!(response == "stop", "No decision recorded.");
+        drop(output);
+        confirm(&store.stop_revision_request(&plan)?);
+        return Ok(());
+    }
+    let decision = ask_decision(&mut io::stdin().lock(), &mut output, true)?;
+    drop(output);
+    if !matches!(decision, Decision::Stop) {
+        let current = Settings::load()?;
+        ensure!(
+            current.profile == settings.profile && current.state == settings.state,
+            "The selected profile changed. No decision recorded."
+        );
+        current.verify_target(&plan.target)?;
+    }
+    let confirmation = store.decide(&plan, decision)?;
+    confirm(&confirmation);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_prompt_write_or_flush_leaves_the_response_unread() {
+        let mut input = &b"approve\n"[..];
+        let mut full: &mut [u8] = &mut [];
+        assert!(prompt(&mut input, &mut full, "Decision? ").is_err());
+        assert_eq!(input, b"approve\n");
+
+        // Buffer the prompt so the failure occurs only when it is flushed.
+        let (reader, writer) = io::pipe().unwrap();
+        drop(reader);
+        let mut buffered = io::BufWriter::new(writer);
+        assert!(prompt(&mut input, &mut buffered, "Decision? ").is_err());
+        assert_eq!(input, b"approve\n");
+    }
+}

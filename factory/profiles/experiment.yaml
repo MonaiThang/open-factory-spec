@@ -1,0 +1,12 @@
+routes:
+  planner: [opencode]
+  implementer: [opencode]
+  reviewer: [opencode]
+
+retryBy: model
+review: fresh-session
+models:
+  source: opencode
+  freeOnly: true
+  pricing: https://opencode.ai/docs/console/models/#pricing
+  catalogue: https://opencode.ai/inference/v1/models
