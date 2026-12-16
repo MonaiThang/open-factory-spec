@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use url::Url;
 use wait_timeout::ChildExt;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Target {
     pub path: String,
     pub repository: String,

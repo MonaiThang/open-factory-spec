@@ -107,7 +107,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
             "implement",
         )?
     } else if let Some(selection) = &plan.specialist {
-        crate::specialist::dispatch(settings, &tree.path, selection, &prompt)?
+        crate::specialist::dispatch(settings, &plan.target, &tree.path, selection, &prompt)?
     } else {
         verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
         let outcome = match &codex {

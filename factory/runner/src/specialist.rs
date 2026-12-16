@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wait_timeout::ChildExt;
 
-use crate::private;
 use crate::settings::{Profile, Settings};
 use crate::store::{digest, display_text, read_document};
+use crate::{checkout::Target, private};
 
 const AUTOMATION: &str = include_str!("../../workers/automation/worker.md");
 const MAX_TEXT: u64 = 64 * 1024;
@@ -87,6 +87,20 @@ impl Selection {
             Approved::Trigger(trigger) => verify_trigger(config, trigger)?,
         }
         Ok(())
+    }
+
+    fn prompt_context(&self, report: &Value) -> Result<String> {
+        match &self.0 {
+            Approved::Skill { skill, digest } => {
+                let (current, contents) = verified_skill(report, skill)?;
+                ensure!(
+                    current == *digest,
+                    "The approved skill changed. Start a new run."
+                );
+                Ok(contents)
+            }
+            Approved::Trigger(trigger) => Ok(trigger.details.to_string()),
+        }
     }
 
     fn appears_in(&self, patch: &str, approved_context: &str) -> bool {
@@ -180,7 +194,8 @@ pub fn select(settings: &Settings, checkout: &Path, selection: &Path) -> Result<
         .map_err(|_| {
             anyhow::anyhow!("Supply one skill or trigger in the private specialist request.")
         })?;
-    let (program, config) = controls(settings)?;
+    let program = grok_executable(settings)?;
+    let config = controls(&settings.state, &program, None)?;
     let approved = match (request.skill, request.trigger) {
         (Some(name), None) => {
             let skill = approved_skill(&config, &name)?;
@@ -199,11 +214,13 @@ pub fn select(settings: &Settings, checkout: &Path, selection: &Path) -> Result<
 
 pub fn dispatch(
     settings: &Settings,
+    target: &Target,
     checkout: &Path,
     selection: &Selection,
     prompt: &str,
 ) -> Result<Vec<u8>> {
-    let (program, config) = controls(settings)?;
+    let program = grok_executable(settings)?;
+    let config = controls(&settings.state, &program, Some(target))?;
     selection.verify_approval(&config)?;
     let report = inspect(settings, checkout, &program)?;
     for key in ["hooks", "mcpServers"] {
@@ -212,20 +229,7 @@ pub fn dispatch(
             "Cannot verify that Grok Build hooks and MCP servers are absent."
         );
     }
-    let approved_context = match &selection.0 {
-        Approved::Skill {
-            skill,
-            digest: saved,
-        } => {
-            let (current, contents) = verified_skill(&report, skill)?;
-            ensure!(
-                current == *saved,
-                "The approved skill changed. Start a new run."
-            );
-            contents
-        }
-        Approved::Trigger(trigger) => trigger.details.to_string(),
-    };
+    let approved_context = selection.prompt_context(&report)?;
     let prompt = format!(
         "{AUTOMATION}\n\nApproved plan and checkout context:\n{prompt}\n\n\
          Private approved specialist context:\n{approved_context}\n\n\
@@ -234,9 +238,21 @@ pub fn dispatch(
          to other workflows. Return only a unified Git patch beginning with diff --git. \
          Omit all private specialist identifiers and details from the patch. Return no patch if blocked.\n"
     );
-    let patch = run_session(checkout, &program, prompt)?;
+    let confirm = {
+        let state = settings.state.clone();
+        let program = program.clone();
+        let target = target.clone();
+        let selection = selection.clone();
+        move || {
+            let config = controls(&state, &program, Some(&target))?;
+            selection.verify_approval(&config)?;
+            selection.prompt_context(&report)?;
+            Ok(())
+        }
+    };
+    let patch = run_session(checkout, &program, prompt, confirm)?;
     // The owner can revoke a selection while a session is in flight.
-    let (_, current_config) = controls(settings)?;
+    let current_config = controls(&settings.state, &program, Some(target))?;
     selection.verify_approval(&current_config)?;
     let text = display_text(&patch)
         .map_err(|_| anyhow::anyhow!("Grok Build did not return a valid text patch."))?;
@@ -251,20 +267,20 @@ pub fn dispatch(
     Ok(patch)
 }
 
-fn controls(settings: &Settings) -> Result<(PathBuf, serde_yaml_ng::Value)> {
+fn controls(state: &Path, program: &Path, target: Option<&Target>) -> Result<serde_yaml_ng::Value> {
     let current =
         Settings::load().map_err(|_| anyhow::anyhow!("Cannot verify private settings."))?;
     ensure!(
-        settings.profile == Profile::Enterprise
-            && current.profile == settings.profile
-            && current.state == settings.state,
+        current.profile == Profile::Enterprise && current.state == state,
         "Specialist work requires the selected enterprise profile."
     );
-    let program = grok_executable(&current)?;
     ensure!(
-        program == grok_executable(settings)?,
+        grok_executable(&current)? == program,
         "The configured Grok Build executable changed."
     );
+    if let Some(target) = target {
+        current.verify_target(target)?;
+    }
     let (config, _) = private::roots()?;
     let yaml = private::read_config(&config, "settings.yaml")?;
     let config = parse_yaml_mapping(&yaml)
@@ -273,7 +289,7 @@ fn controls(settings: &Settings) -> Result<(PathBuf, serde_yaml_ng::Value)> {
         config["profile"].as_str() == Some("enterprise"),
         "Specialist work requires the selected enterprise profile."
     );
-    Ok((program, config))
+    Ok(config)
 }
 
 fn grok_executable(settings: &Settings) -> Result<PathBuf> {
@@ -433,7 +449,12 @@ fn finish(mut child: Child, timeout: Duration) -> Result<()> {
     }
 }
 
-fn run_session(checkout: &Path, program: &Path, prompt: String) -> Result<Vec<u8>> {
+fn run_session(
+    checkout: &Path,
+    program: &Path,
+    prompt: String,
+    confirm: impl FnOnce() -> Result<()> + Send + 'static,
+) -> Result<Vec<u8>> {
     // ACP accepts prompts through stdin and carries no caller-supplied MCP servers.
     // See https://docs.grok.com/build/cli/headless-scripting#acp
     let mut child = command(program, checkout)
@@ -474,6 +495,7 @@ fn run_session(checkout: &Path, program: &Path, prompt: String) -> Result<Vec<u8
             BufReader::new(stdout.take(MAX_PROTOCOL)),
             &cwd,
             &prompt,
+            confirm,
         );
         let _ = send.send(response);
     });
@@ -495,6 +517,7 @@ fn exchange(
     mut output: impl BufRead,
     cwd: &Path,
     prompt: &str,
+    confirm: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<u8>> {
     let mut patch = Vec::new();
     let mut request = |id, method, params, session: Option<&str>| {
@@ -551,6 +574,7 @@ fn exchange(
         .as_str()
         .filter(|id| !id.is_empty())
         .context("Grok Build did not start a session.")?;
+    confirm()?;
     let result = request(
         4,
         "session/prompt",

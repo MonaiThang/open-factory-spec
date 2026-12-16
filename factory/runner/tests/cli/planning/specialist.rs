@@ -37,6 +37,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethod
 receive
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
 receive
+if [ -n "${STUB_REPLACE_BEFORE_GROK_PROMPT:-}" ]; then
+    cat "$STUB_DIR/grok-replacement" > "$STUB_REPLACE_BEFORE_GROK_PROMPT"
+fi
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"synthetic-session"}}'
 receive
 cat "$STUB_DIR/grok-answer"
@@ -335,6 +338,69 @@ fn specialist_skill_identity_must_be_unambiguous_and_bytes_must_match_at_dispatc
     assert!(!output.status.success());
     assert_specialist_private(&fixture, &output);
     assert!(!fixture.home.join("grok-sessions").exists());
+}
+
+#[test]
+fn specialist_rechecks_approval_and_registration_before_sending_private_context() {
+    for changed in ["trigger", "skill", "registration", "profile", "executable"] {
+        let (mut fixture, repo) = grok();
+        let id = if changed == "trigger" {
+            approved(
+                &fixture,
+                &repo,
+                &json!({"trigger": trigger()}).to_string(),
+                EVENT,
+            )
+        } else {
+            approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL)
+        };
+        let settings_path = fixture.config.join("settings.yaml");
+        let mut settings: Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        let (replace, bytes) = match changed {
+            "trigger" => {
+                settings["specialistTriggers"]["enterprise"]["grok-build"] = json!([]);
+                (settings_path, settings.to_string())
+            }
+            "skill" => (
+                fixture.home.join("SKILL.md"),
+                "Changed synthetic skill".into(),
+            ),
+            "registration" => (
+                fixture.config.join("repositories.yaml"),
+                json!({"enterprise":[],"experiment":[]}).to_string(),
+            ),
+            "profile" => {
+                settings["profile"] = json!("experiment");
+                (settings_path, settings.to_string())
+            }
+            "executable" => {
+                let replacement = fixture.home.join("other-grok");
+                fs::copy(fixture.home.join("grok"), &replacement).unwrap();
+                settings["executables"]["grok"] = json!(replacement);
+                (settings_path, settings.to_string())
+            }
+            _ => unreachable!(),
+        };
+        fixture.write_private(&fixture.home.join("grok-replacement"), bytes);
+        fixture.env.insert(
+            "STUB_REPLACE_BEFORE_GROK_PROMPT".into(),
+            replace.into_os_string(),
+        );
+        let output = fixture.cli(["implement", &id]);
+        let requests = fs::read_to_string(fixture.home.join("grok-stdin")).unwrap();
+        assert!(requests.contains("session/new"), "{changed}");
+        assert!(!requests.contains("session/prompt"), "{changed}");
+        assert!(!output.status.success(), "{changed}");
+        assert_specialist_private(&fixture, &output);
+        assert!(
+            !fixture
+                .worktree(&repo, &id)
+                .join("specialist-result.txt")
+                .exists(),
+            "{changed}"
+        );
+    }
 }
 
 #[test]
