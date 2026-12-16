@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS planning_attempts (
     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Preserve the primary attempt. At most one switch is allowed for this run,
+-- recorded before sending the request to the second planner.
+CREATE TABLE IF NOT EXISTS planning_fallbacks (
+    run_id TEXT NOT NULL PRIMARY KEY REFERENCES planning_attempts(run_id),
+    tool TEXT NOT NULL CHECK (tool='claude-code'),
+    reason TEXT NOT NULL CHECK (reason IN ('unavailable', 'transient-error')),
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Live intake saves a verified checkout with its pending plan. Manual
 -- workflows reserve one after approval, before Git populates the directory.
 CREATE TABLE IF NOT EXISTS worktrees (

@@ -34,7 +34,7 @@ struct Cli {
 enum Command {
     /// Check the registered repositories and initialise private SQLite state.
     Init,
-    /// Send a private request and registered checkout context to Codex for live enterprise planning.
+    /// Request an enterprise plan from Codex with Claude Code as a fallback.
     Plan {
         checkout: PathBuf,
         /// Private request file outside Git. The resulting plan requires terminal review.

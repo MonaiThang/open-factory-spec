@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "planning/claude.rs"]
+mod claude;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 
@@ -30,9 +33,11 @@ case "$STUB_MODE" in
 esac
 case "$STUB_MODE" in
     dirty) printf 'local edit' > local-edit ;;
+    disappeared) /bin/mv "$0" "$0.moved" ;;
     profile) printf 'profile: experiment\n' > "$HOME/.config/open-factory/settings.yaml" ;;
     moved) git -C "$STUB_SOURCE" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm moved ;;
     failed) printf 'private stdout\n'; printf 'private stderr\n' >&2; exit 23 ;;
+    rate-limit) : > "$out"; printf '429 rate limit exceeded\n' >&2; exit 1 ;;
 esac
 printf 'private stdout\n'
 printf 'private stderr\n' >&2
@@ -55,6 +60,12 @@ printf 'private stderr\n' >&2
     let decoy = fixture.home.join("codex");
     fixture.write_private(&decoy, "#!/bin/sh\nexit 99\n");
     fs::set_permissions(&decoy, fs::Permissions::from_mode(0o700)).unwrap();
+    let claude = fixture.home.join("claude");
+    fixture.write_private(
+        &claude,
+        "#!/bin/sh\nprintf 'unexpected Claude call' >> \"$STUB_DIR/calls\"\nexit 99\n",
+    );
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o700)).unwrap();
     let path = std::env::join_paths(
         std::iter::once(fixture.home.clone())
             .chain(std::env::split_paths(&fixture.env[OsStr::new("PATH")])),
@@ -283,10 +294,12 @@ fn invalid_inputs_and_other_profiles_never_launch_the_planner() {
 fn planner_failures_and_changed_checkouts_do_not_save_a_plan() {
     for mode in [
         "failed",
+        "rate-limit",
         "missing",
         "oversized",
         "malformed",
         "dirty",
+        "disappeared",
         "moved",
         "profile",
     ] {
@@ -316,6 +329,22 @@ fn planner_failures_and_changed_checkouts_do_not_save_a_plan() {
             "{mode}"
         );
     }
+}
+
+#[test]
+fn denied_execution_never_switches_to_claude() {
+    let (mut fixture, repo) = registered_checkout();
+    planner(&mut fixture, &repo, "success");
+    fs::set_permissions(
+        fixture.home.join("planner-stub"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let result = plan(&fixture, &repo.path, &request(&fixture));
+    assert!(!result.status.success());
+    assert_private(&fixture, &result);
+    assert!(!fixture.home.join("calls").exists());
+    assert!(text(&fixture.status(None).stdout).contains("Codex planning  no plan saved"));
 }
 
 #[test]

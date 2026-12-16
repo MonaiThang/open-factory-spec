@@ -3,7 +3,7 @@
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal
 decisions in SQLite. You can supply a plan yourself or
-[ask Codex to draft one](#draft-an-enterprise-plan-with-codex).
+[request an enterprise plan](#draft-an-enterprise-plan).
 **Only `plan` calls a live agent and may consume credits.** Implementation,
 independent review and the final decision still use a synthetic patch.
 
@@ -82,14 +82,14 @@ the confirmation cannot reach standard output. It tries to send a warning
 and the summary to standard error. Check `status` before retrying, especially
 after `start`, which creates a new run each time.
 
-## Draft an enterprise plan with Codex
+## Draft an enterprise plan
 
-Run `init` for the enterprise profile first. Use this command only for an
-ordinary change you authorise Codex to plan. Codex receives the request
-and can read repository content. Use an approved account and a trusted
-checkout. Review the CLI's configured hooks, MCP servers and file access
-first. The read-only sandbox restricts shell writes but does not isolate
-all readable files or control every integration.
+Run `init` for the enterprise profile first. Use `plan` only for an
+ordinary change you authorise **both Codex and Claude Code** to plan.
+The selected tool receives the request and can read repository content.
+Use approved accounts and a trusted checkout. Review configured hooks,
+MCP servers and file access first. A read-only shell sandbox cannot
+isolate all readable files or control every integration.
 
 Write the request to a private file using the same permissions, UTF-8
 format and 64 KiB limit as a [manual plan](#review-a-plan-locally).
@@ -100,13 +100,26 @@ absolute path. Each invocation starts a **new** planning attempt.
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- plan "CHECKOUT" --request "REQUEST"
 ```
 
-The runner pins the source commit, creates a clean detached worktree and
-sends the request, base and [planner instructions](workers/planner/worker.md)
-to Codex over standard input. It requests a read-only, ephemeral session
-with native model settings, disables apps, plugins, web search and
-subagents, and prevents approval prompts. It discards CLI logs and checks
-the checkout, source revision and profile again before saving the final
-message as a pending workflow plan.
+The runner pins the source commit and creates a clean detached worktree.
+It passes the request, base and [planner instructions](workers/planner/worker.md)
+over standard input. Both tools keep their native model settings.
+
+1. Codex goes first, in a read-only, ephemeral session with apps, plugins,
+   web search and subagents disabled.
+2. The runner can switch once to Claude Code if Codex is absent from
+   `PATH` with no override, or the operating system reports a missing
+   interpreter or a temporary resource shortage before Codex starts.
+   It records the reason in SQLite and uses the same worktree, commit and
+   request. Claude runs in safe mode with only Read, Glob and Grep,
+   without MCP servers or session persistence.
+
+An invalid override, a change to the selected executable path or a
+permission denial stops planning. Once Codex starts, a timeout, non-zero
+exit or invalid reply ends the attempt.
+Even a rate-limit message cannot establish that the tool had no side
+effects. The runner never retries Claude or switches to another profile.
+It checks the worktree, source revision and profile again before saving
+the final message as a pending workflow plan.
 
 Use the returned ID with `review RUN-ID` or `resume RUN-ID`. Inspect the
 plan before deciding. The runner verifies the worktree again on approval.
@@ -114,20 +127,20 @@ If it has changed, inspect it privately. You can still stop the run.
 Approval starts no implementation. For a revision, use
 `revise RUN-ID --plan "PLAN"` with a replacement you supply.
 
-If interrupted, check `status` first. SQLite records the attempt and a
-request digest before preparing the checkout. `Codex planning  no plan saved`
-means the attempt is still running or ended without a reviewable plan.
-The runner waits up to ten minutes for Codex. Check that it has stopped
-and inspect any retained worktree under `.worktrees/<run-id>/` before
-starting another attempt. There is no automatic retry or fallback yet.
-Neither `resume` nor `status` calls Codex.
+If interrupted, check `status` first. It shows any switch to `claude-code`
+and why. SQLite records the attempt and a request digest before preparing
+the checkout. `no plan saved` means the attempt is still running or ended
+without a reviewable plan. The runner waits up to ten minutes for the
+planner. Check that it has stopped and inspect any retained worktree under
+`.worktrees/<run-id>/` before starting another attempt. Neither `resume`
+nor `status` calls an agent.
 
 ## Resume a workflow after an interruption
 
 For a manual plan, add `--workflow` to `start` to enable recovery.
 SQLite saves that choice and the plan in one transaction. Manual runs
 started without the flag stay review-only, even after running `init` again.
-Plans drafted by Codex always support recovery once saved.
+Agent-drafted plans always support recovery once saved.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN" --workflow
@@ -160,7 +173,7 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare 
 ```
 
 For manual plans, Git creates a linked worktree with a detached HEAD at
-the saved base commit. For Codex plans, `prepare` verifies and reuses the
+the saved base commit. For agent-drafted plans, `prepare` verifies and reuses the
 worktree created during planning.
 Its usual path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
 If the directory name resolves to the run's `.prepare.lock` file, the runner
@@ -348,14 +361,15 @@ With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
 Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
-`prepare`, `simulate` and `review-change`. Only `plan` also requires
-the [Codex CLI](SETUP.md#verify-codex-for-enterprise-use).
+`prepare`, `simulate` and `review-change`. For `plan`, check the
+[enterprise CLIs](SETUP.md#verify-codex-for-enterprise-use) first.
 
 ## Planned agent workflow
 
 [The blueprint](factory.yaml) describes the full workflow. Live support
-currently covers the first enterprise plan with Codex. Other agents,
-automatic live failover, project checks and real changes are pending.
+currently covers the first enterprise plan with Codex and a Claude Code
+fallback before Codex starts. Other agents, project checks and real
+changes are pending.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification

@@ -1,4 +1,4 @@
-//! The simulator chooses candidates. Inputs can only describe their outcomes.
+//! Retry policy shared by live planning and the simulated workflow.
 
 use std::collections::BTreeSet;
 
@@ -32,12 +32,12 @@ impl Outcome {
         )
     }
 
-    fn name(self) -> String {
+    pub fn name(self) -> String {
         self.to_possible_value().unwrap().get_name().to_owned()
     }
 }
 
-fn retry_policy() -> Result<Vec<Outcome>> {
+pub fn retry_policy() -> Result<Vec<Outcome>> {
     let factory = parse_yaml_mapping(include_str!("../../factory.yaml"))?;
     let policy = &factory["x-local"]["failover"];
     let reasons: Vec<Outcome> = serde_yaml_ng::from_value(policy["retryOn"].clone())?;

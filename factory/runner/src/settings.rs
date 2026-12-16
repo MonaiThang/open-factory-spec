@@ -189,42 +189,58 @@ impl Settings {
 
     // Resolve the CLI before changing directories. A broken private override
     // must never silently switch the recipient of a private request.
-    pub fn codex(&self) -> Result<PathBuf> {
+    pub fn planner_executable(&self, name: &str) -> Result<Option<PathBuf>> {
         ensure!(
             self.profile == Profile::Enterprise,
-            "Live Codex planning requires the enterprise profile."
+            "Live planning requires the enterprise profile."
         );
         ensure!(
             self.executables.is_null() || self.executables.is_mapping(),
             "Check executables in settings.yaml."
         );
-        let program = if let Some(value) = self.executables.get("codex") {
+        let program = if let Some(value) = self.executables.get(name) {
             let path = Path::new(
                 value
                     .as_str()
-                    .context("Check executables.codex in settings.yaml.")?,
+                    .with_context(|| format!("Check executables.{name} in settings.yaml."))?,
             );
             ensure!(
                 path.is_absolute() && path.is_file(),
-                "Set executables.codex to the absolute path of the Codex CLI."
+                "Set executables.{name} to the absolute path of the CLI."
             );
             path.to_path_buf()
         } else {
-            let name = if cfg!(windows) { "codex.exe" } else { "codex" };
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(name))
-                .find(|path| path.is_file())
-                .context("Cannot find Codex. Check PATH or set executables.codex.")?
+            let filename = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+            let mut found = None;
+            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+                if !dir.is_absolute() {
+                    continue;
+                }
+                let path = dir.join(&filename);
+                // Only confirmed absence permits fallback. An inaccessible
+                // executable or a broken link needs the owner's attention.
+                match path.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Ok(_) if path.is_file() => {
+                        found = Some(path);
+                        break;
+                    }
+                    _ => anyhow::bail!("Cannot verify {name} on PATH. Check executables.{name}."),
+                }
+            }
+            let Some(path) = found else { return Ok(None) };
+            path
         };
         #[cfg(windows)]
         ensure!(
             program
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
-            "Use the native Codex executable on Windows."
+            "Use the native {name} executable on Windows."
         );
-        dunce::canonicalize(program).context("Cannot resolve the Codex executable.")
+        dunce::canonicalize(program)
+            .map(Some)
+            .with_context(|| format!("Cannot resolve the {name} executable."))
     }
 
     pub fn verify_all(&self) -> Result<usize> {

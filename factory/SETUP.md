@@ -293,8 +293,8 @@ specialistSkills:
 Use the path Grok reports on this machine, including the filename. On
 Windows, single quotes preserve backslashes. Keep real names and sources
 out of Git and setup reports. The runner uses `profile` and, for live
-enterprise planning, `executables.codex`. A successful `init` does not
-verify skills or launch Codex.
+enterprise planning, optional `executables.codex` and `executables.claude`
+paths. A successful `init` does not verify skills or launch a planner.
 
 ## 4. Check the requested tools
 
@@ -362,9 +362,29 @@ Preserve the owner's model settings.
 
 Check that `exec` supports `--sandbox read-only`, `--ephemeral`,
 `--disable` and `--output-last-message`. Review any configured hooks and
-MCP servers with the owner before [live planning](README.md#draft-an-enterprise-plan-with-codex).
-Do not run `plan` during setup. It sends a request to Codex and may
-consume credits.
+MCP servers with the owner before [live planning](README.md#draft-an-enterprise-plan).
+Do not run `plan` during setup. It can send a request to Codex or Claude
+Code and may consume credits.
+
+### Verify the Claude Code fallback
+
+Check `executables.claude` using the same path rules as Codex. The
+profile calls this tool `claude-code`. Its CLI is `claude` on Unix or
+`claude.exe` on native Windows. With an override, substitute its verified
+absolute path for each command below. Use `&` before a quoted path in
+PowerShell.
+
+```sh
+claude --version
+claude auth status
+claude --help
+```
+
+If signed out, ask the owner to run `claude auth login` with the same
+executable. Confirm support for `--print`, `--safe-mode`, `--strict-mcp-config`,
+`--no-session-persistence`, `--permission-mode plan`, `--permission-prompts none`,
+`--tools` and `--output-format json`. Report any missing options.
+The runner can switch to Claude only when it confirms Codex did not start.
 
 ### Verify the other enterprise tools
 
@@ -375,7 +395,6 @@ configuration output private.
 
 | Tool | Check | If the check fails |
 | --- | --- | --- |
-| Claude Code | `claude --version` and `claude auth status` | Ask the owner to run `claude auth login` if signed out. |
 | Rovo Dev | `acli rovodev --version` and `acli rovodev auth status` | If unauthorised, ask the owner to run `acli rovodev auth login`. |
 | Grok Build | `grok --version`, `grok whoami` and `grok inspect` | Read the sign-in message. `grok whoami` can exit successfully while signed out. Ask the owner to run `grok login` if needed. |
 
@@ -553,8 +572,8 @@ git ls-files --error-unmatch factory/SETUP.md factory/runner/Cargo.toml factory/
 
 Expect all tests to pass, a clean working tree and the tracked paths.
 The tests check Warp schema compatibility, profile routes and local plan
-review with disposable repositories. On Unix the planner tests use a local
-stand-in for Codex. They do not check private settings or sign-ins.
+review with disposable repositories. On Unix the planner tests use local
+stand-ins for Codex and Claude Code. They do not check private settings or sign-ins.
 Report skipped tests. If a suite fails or cannot run,
 report the reason and mark validation incomplete.
 
