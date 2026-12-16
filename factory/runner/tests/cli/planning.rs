@@ -17,6 +17,9 @@ mod verification;
 #[path = "planning/independent.rs"]
 mod independent;
 
+#[path = "planning/delivery.rs"]
+mod delivery;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 

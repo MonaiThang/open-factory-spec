@@ -37,6 +37,8 @@ pub enum Stage {
     Reviewing(Tool),
     Pending,
     Approved,
+    Delivering(crate::delivery::Draft),
+    Delivered(crate::delivery::Draft),
     RevisionRequested(String),
     Stopped,
 }
@@ -77,6 +79,8 @@ impl Change {
             Stage::Reviewing(_) => "independent review started, no result saved",
             Stage::Pending => "live change pending",
             Stage::Approved => "live change approved",
+            Stage::Delivering(_) => "local delivery pending, inspect handoff",
+            Stage::Delivered(_) => "local commit and draft PR ready",
             Stage::RevisionRequested(_) => "live change revision_requested",
             Stage::Stopped => "live change stopped",
         };

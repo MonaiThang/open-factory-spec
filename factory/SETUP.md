@@ -14,7 +14,8 @@ Give the setup agent this prompt. Replace the profile choice before you send it.
 
 This guide prepares the checkout, private settings and a local SQLite
 database for each requested [factory](README.md) profile. Stop after setup.
-Do not submit a plan, record a decision or start a coding job.
+Do not submit a plan, record a decision, run a worker, execute repository
+checks or create a [delivery](README.md#prepare-a-local-commit-and-draft-pull-request).
 
 ## 1. Choose a shell and check Git
 

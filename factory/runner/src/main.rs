@@ -3,6 +3,7 @@
 mod change_review;
 mod checkout;
 mod checks;
+mod delivery;
 mod failover;
 mod independent;
 mod live;
@@ -49,6 +50,14 @@ enum Command {
     },
     /// Read private dated sources and findings in a terminal.
     Findings { id: Uuid },
+    /// Approve a local commit on a new branch and prepare a private draft PR.
+    Deliver {
+        run_id: Uuid,
+        #[arg(long)]
+        proposal: PathBuf,
+    },
+    /// Reopen a local commit summary and private draft PR.
+    Handoff { run_id: Uuid },
     /// Request an enterprise plan from Codex with Claude Code as a fallback.
     Plan {
         checkout: PathBuf,
@@ -158,6 +167,16 @@ fn run(command: Command) -> Result<()> {
         } => {
             let target = settings.target(&checkout)?;
             Store::open(&settings, false)?.start(&target, &plan, workflow)?
+        }
+        Command::Deliver { run_id, proposal } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            delivery::deliver(&settings, &mut store, &plan, &proposal)?
+        }
+        Command::Handoff { run_id } => {
+            let store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            return delivery::handoff(&settings, &store, &plan);
         }
         Command::Status { run_id } => {
             let summaries = Store::open(&settings, false)?.status(run_id)?;

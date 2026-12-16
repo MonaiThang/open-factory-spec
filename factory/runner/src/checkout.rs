@@ -175,6 +175,47 @@ pub fn export_index(path: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn create_commit(path: &Path, tree: &str, base: &str, title: &str) -> Result<String> {
+    use std::io::Seek;
+    let mut input = tempfile::tempfile()?;
+    writeln!(input, "{title}")?;
+    input.rewind()?;
+    let oid = run_git(
+        worktree_command(path)?
+            .args(["commit-tree", tree, "-p", base, "-F", "-"])
+            .stdin(input),
+        Duration::from_secs(60),
+    )
+    .context("Cannot create the approved local commit. Check the Git identity.")?;
+    let oid = oid.trim_end();
+    ensure!(
+        oid.len() == base.len() && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid commit identifier."
+    );
+    Ok(oid.to_owned())
+}
+
+pub fn branch_available(path: &Path, branch: &str) -> Result<bool> {
+    let refs = run_git(
+        git_command(path).args([
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/heads/{branch}"),
+        ]),
+        Duration::from_secs(15),
+    )?;
+    Ok(refs.is_empty())
+}
+
+pub fn create_branch(path: &Path, branch: &str, oid: &str) -> Result<()> {
+    run_git(
+        worktree_command(path)?.args(["branch", "--no-track", "--", branch, oid]),
+        Duration::from_secs(15),
+    )
+    .context("Cannot create the local branch. Inspect its name and handoff before continuing.")?;
+    Ok(())
+}
+
 pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Result<()> {
     let destination = path.to_str().context("Worktree path must be UTF-8.")?;
     // Pass the locked file as empty stdin so Git retains a handle if the

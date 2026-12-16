@@ -142,7 +142,9 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
             ensure!(change.review.is_some(), "Missing independent review.");
             ask_decision(&mut input, &mut output, change.passed())?
         }
-        Stage::Approved | Stage::Stopped => return Ok(()),
+        Stage::Approved | Stage::Stopped | Stage::Delivering(_) | Stage::Delivered(_) => {
+            return Ok(());
+        }
         other => {
             if let Stage::RevisionRequested(message) = other {
                 writeln!(output, "Revision requested. Feedback {message:?}")?;

@@ -342,6 +342,37 @@ review the new plan and repeat implementation, verification and review.
 The next patch builds on the retained staged change. Any drift blocks
 approval. Approving a change leaves the result local.
 
+## Prepare a local commit and draft pull request
+
+After final approval, prepare a private YAML proposal outside Git.
+Use the target repository's pull request template for the body. Include
+only information suitable for that repository's audience. Check the
+ticket, title, target branch and author identity in a private terminal.
+The draft title also serves as the one-line commit message.
+
+```yaml
+ticket: DEMO-123
+branch: issue/demo-123
+base: main
+title: DEMO-123 Preserve the widget selection
+body: |
+  The widget now keeps its selection after refresh.
+  Added a regression test for refreshing an existing selection.
+```
+
+```sh
+factory deliver RUN-ID --proposal "PROPOSAL-FILE"
+factory handoff RUN-ID
+```
+
+The target must be a local branch at the approved base. Type `commit`
+to create a single local commit on a new `issue/` branch. The runner uses
+the exact reviewed index and bypasses hooks. It does not move either
+checkout. Use this only when repository policy permits that workflow.
+The draft PR and check summary stay in private SQLite storage. No remote
+branch or pull request is created. Publication needs separate approval.
+If interrupted, use `handoff` to inspect the saved commit and branch.
+
 ## Simulate a change
 
 Both profiles support simulation. Keep the same profile and run ID you
