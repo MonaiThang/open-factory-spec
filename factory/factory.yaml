@@ -1,0 +1,112 @@
+schemaVersion: "0.2.0"
+name: monai-personal-factory
+description: Plan, implement and review one approved change at a time.
+
+# The local runner binds approved checkouts from the private repository list.
+repositories: []
+workerDefaults:
+  harness:
+    type: local-cli
+    model: ""
+
+x-local:
+  profiles:
+    enterprise: profiles/enterprise.yaml
+    experiment: profiles/experiment.yaml
+  failover:
+    retryOn: [unavailable, rate-limited, transient-error]
+    requireNoSideEffects: true
+
+blueprint:
+  worker: foreman
+  start:
+    to: intake
+  stages:
+    intake:
+      worker: foreman
+      inputs: Request, selected profile and approved checkouts for changes.
+      prompt:
+        file: stages/intake.md
+      outputs: >-
+        Validated scope and any approved internal search question.
+        For changes, also provide the isolated checkout and pinned base revision.
+      to:
+        - stage: research
+          when: Research is requested.
+        - stage: plan
+          when: Research is skipped.
+
+    research:
+      worker: researcher
+      inputs: Approved internal search question.
+      prompt: Find the relevant internal sources and summarise what they establish.
+      outputs: Findings with source links, dates and remaining questions.
+      to:
+        - stage: handoff
+          when: The request is for research only.
+        - stage: plan
+          when: The request includes a change.
+
+    plan:
+      worker: planner
+      inputs: >-
+        Validated scope, read-only access to the isolated checkout, pinned base revision
+        from intake, available research, current diff and any revision feedback.
+      prompt: Propose one testable change and identify how to verify it.
+      outputs: Plan revision, acceptance criteria, intended edits, checks and risks.
+      gates:
+        plan_decision:
+          prompt: >-
+            Review this plan revision and the proposed scope before any edits.
+          outputs: Choose approve, revise with feedback, or stop.
+      to:
+        - stage: handoff
+          when: plan_decision is stop.
+        - stage: plan
+          when: plan_decision is revise.
+        - stage: implement
+          when: plan_decision is approve.
+
+    implement:
+      worker: implementer
+      inputs: >-
+        Approved plan revision, isolated checkout, pinned base revision and current staged diff.
+      prompt: Propose the approved step with regression coverage in a read-only session.
+      outputs: Incremental unified Git patch for the runner to validate and stage.
+      to: verify
+
+    verify:
+      worker: foreman
+      inputs: >-
+        Approved acceptance criteria, resulting diff or artefact, repository checks
+        and the foreman's record of all contributing tools across revisions.
+      prompt:
+        file: stages/verify.md
+      outputs: Verification evidence and all contributing tools for the exact revision under review.
+      to: review
+
+    review:
+      worker: reviewer
+      inputs: >-
+        Approved plan, base revision, full diff or artefact, all contributing tools
+        across revisions and verification evidence.
+      prompt: Assess the result independently and identify any unresolved risks.
+      outputs: Prioritised findings, coverage gaps and recommendation.
+      gates:
+        change_decision:
+          prompt: Review the exact changes, verification evidence and findings.
+          outputs: Choose revise with feedback or stop. Allow approve only after all required checks pass for this exact result.
+      to:
+        - stage: plan
+          when: change_decision is revise.
+        - stage: handoff
+          when: change_decision is stop.
+        - stage: handoff
+          when: change_decision is approve and all required checks passed for this exact result.
+
+    handoff:
+      worker: foreman
+      inputs: Recorded decisions, research, available artefacts and check results.
+      prompt: Report the outcome, evidence and remaining work. Preserve any stopped work locally.
+      outputs: Research summary, approved change summary or stopped status.
+      to: end
