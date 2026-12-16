@@ -314,6 +314,12 @@ pub fn apply(path: &Path, patch: &str) -> Result<String> {
         "Each proposed path must have one supported file change."
     );
     let (_, expected) = staged(&mut preview_git()?, "HEAD")?;
+    // A revision can undo individual edits, but reverting the entire change
+    // would erase the last reviewed patch before the runner rejects it.
+    ensure!(
+        !expected.is_empty(),
+        "The proposed change leaves no staged diff."
+    );
 
     git_apply(&mut worktree_command(path)?, &["--index"], patch)?;
     let actual = snapshot(path)?;

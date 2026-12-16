@@ -376,6 +376,40 @@ fn historical_live_review_rejects_an_unregistered_origin_or_unsaved_patch() {
 }
 
 #[test]
+fn revision_that_removes_the_entire_change_leaves_the_reviewed_patch_intact() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+    assert!(fixture.cli(["revise", &id, "--agent"]).status.success());
+    let mut approval = Terminal::review(&fixture, &id);
+    approval.send(b"approve\n");
+    assert!(approval.wait().success());
+    let patch = concat!(
+        "diff --git a/implementation.txt b/implementation.txt\n",
+        "deleted file mode 100644\n--- a/implementation.txt\n+++ /dev/null\n",
+        "@@ -1 +0,0 @@\n-private implementation content\n",
+    );
+    fixture.write_private(
+        &fixture.home.join("response"),
+        serde_json::to_vec(&json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": patch, "permission_denials": [], "stop_reason": "end_turn"
+        }))
+        .unwrap(),
+    );
+    let failed = fixture.cli(["implement", &id]);
+    assert!(!failed.status.success());
+    assert_private_summary(&failed);
+    assert_original_patch(&fixture, &repo, &id);
+    assert!(fixture.cli(["resume", &id]).status.success());
+    let mut stop = Terminal::open(&fixture, "review-change", &id);
+    stop.send(b"stop\n");
+    assert!(stop.wait().success());
+}
+
+#[test]
 fn review_request_accepts_a_new_plan_without_discarding_the_staged_patch() {
     let (mut fixture, repo, id) = super::verification::verified();
     reviewer(&mut fixture, "success");
