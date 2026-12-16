@@ -414,7 +414,9 @@ Use `factory verify RUN-ID --checks "CHECKS-FILE"`. The runner resolves
 relative program paths such as `scripts/check` from the exported checkout.
 Bare names such as `cargo` use the system search path. On Windows, replace
 Unix commands such as `./gradlew` with the project's approved Windows
-commands, such as `'.\gradlew.bat'` in YAML.
+commands, such as `'.\gradlew.bat'` in YAML. Use a full drive or UNC path for
+absolute Windows commands. Paths with only a drive or only a root are
+ambiguous and the runner rejects them before approval.
 
 The runner captures a Git tree and checks its complete diff against
 the saved patch. Each check runs in a fresh export of that same

@@ -28,8 +28,48 @@ fn required(path: &Path, custom: Option<&Path>) -> Result<Vec<Check>> {
                 && check.argv.iter().all(|arg| !arg.contains('\0')),
             "Each check needs a name and a command."
         );
+        #[cfg(windows)]
+        {
+            // Joining a path with only a drive or only a root can discard
+            // the export directory or depend on a drive's current directory.
+            let program = Path::new(&check.argv[0]);
+            ensure!(
+                program.is_absolute()
+                    || (!program.has_root()
+                        && !matches!(
+                            program.components().next(),
+                            Some(std::path::Component::Prefix(_))
+                        )),
+                "Use a bare command, a path relative to the export or a fully qualified Windows path."
+            );
+        }
     }
     Ok(checks)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_rejects_partially_rooted_check_programs_before_approval() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("checks.yaml");
+    for (program, valid) in [
+        (r"C:tools\check.exe", false),
+        (r"C:check.exe", false),
+        (r"\tools\check.exe", false),
+        ("/tools/check.exe", false),
+        (r"tools\check.exe", true),
+        (r".\gradlew.bat", true),
+        (r"C:\tools\check.exe", true),
+        (r"\\server\share\check.exe", true),
+        ("cargo", true),
+    ] {
+        std::fs::write(&file, format!("- kind: test\n  argv: ['{program}']\n")).unwrap();
+        assert_eq!(
+            required(directory.path(), Some(&file)).is_ok(),
+            valid,
+            "{program}"
+        );
+    }
 }
 
 pub fn run(
