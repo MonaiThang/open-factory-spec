@@ -1156,12 +1156,18 @@ impl Terminal {
     }
 
     fn spawn(fixture: &Fixture, args: &[&str]) -> Self {
-        use nix::pty::openpty;
+        let pty = nix::pty::openpty(None, None).expect("open pseudo-terminal");
+        Self::spawn_on(fixture, args, pty)
+    }
+
+    fn spawn_on(fixture: &Fixture, args: &[&str], pty: nix::pty::OpenptyResult) -> Self {
         use std::fs::File;
 
-        let pty = openpty(None, None).expect("open pseudo-terminal");
-        let master = File::from(pty.master);
-        let slave = File::from(pty.slave);
+        // openpty does not guarantee close-on-exec. Keep only Rust's
+        // close-on-exec duplicates while parallel tests spawn other CLIs.
+        let master = File::from(pty.master.try_clone().unwrap());
+        let slave = File::from(pty.slave.try_clone().unwrap());
+        drop(pty);
         let mut command = fixture.command();
         command
             .args(args)
@@ -1193,11 +1199,19 @@ impl Terminal {
                 "terminal timed out: {}",
                 text(&self.output)
             );
-            let timeout = PollTimeout::try_from(remaining).unwrap();
+            // A parallel child can inherit the slave before we duplicate it.
+            // Once our child exits, drain queued bytes without waiting for EOF.
+            let exited = !prompt && self.child.try_wait().expect("check review exit").is_some();
+            let timeout = if exited {
+                PollTimeout::ZERO
+            } else {
+                PollTimeout::try_from(remaining.min(Duration::from_millis(50))).unwrap()
+            };
             match poll(&mut descriptors, timeout) {
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(error) => panic!("poll terminal: {error}"),
-                Ok(0) => panic!("terminal timed out: {}", text(&self.output)),
+                Ok(0) if exited => break,
+                Ok(0) => continue,
                 Ok(_) => {}
             }
             let mut buffer = [0; 8192];
@@ -1239,6 +1253,21 @@ impl Drop for Terminal {
             let _ = self.child.wait();
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_captures_the_decision_even_when_another_process_keeps_the_pty_open() {
+    let (fixture, repo) = registered_checkout();
+    let id = fixture.start_workflow(&repo);
+    let pty = nix::pty::openpty(None, None).unwrap();
+    // Simulate a parallel child inheriting the slave until after review exits.
+    let _inherited = pty.slave.try_clone().unwrap();
+    let mut review = Terminal::spawn_on(&fixture, &["review", &id], pty);
+    review.read_until(true);
+    review.send(b"revise\nClarify the acceptance checks\n");
+    assert!(review.wait().success());
+    assert!(text(&review.output).contains("revision 1  revision_requested"));
 }
 
 #[cfg(unix)]
