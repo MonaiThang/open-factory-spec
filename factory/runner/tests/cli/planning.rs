@@ -23,6 +23,9 @@ mod delivery;
 #[path = "planning/retired.rs"]
 mod retired;
 
+#[path = "planning/experiment.rs"]
+mod experiment;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 

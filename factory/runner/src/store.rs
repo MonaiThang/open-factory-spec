@@ -246,10 +246,15 @@ impl Store {
             &tx,
             "INSERT INTO planning_attempts
              (run_id, profile, tool, checkout, repository, base, request_sha256)
-             VALUES (?, ?, 'codex', ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 id.to_string(),
                 self.profile.name(),
+                if self.profile == Profile::Experiment {
+                    "opencode"
+                } else {
+                    "codex"
+                },
                 target.path,
                 target.repository,
                 target.base,
@@ -449,7 +454,8 @@ impl Store {
                  SELECT p.run_id, p.profile, p.revision, p.digest, p.repository, p.base, ?, ?
                  FROM plans p JOIN planning_attempts a USING (run_id, profile, checkout, repository, base)
                  LEFT JOIN planning_fallbacks f ON f.run_id=p.run_id
-                 WHERE p.run_id=? AND p.revision=1 AND a.tool='codex' AND f.reason IS ?",
+                 WHERE p.run_id=? AND p.revision=1 AND ((p.profile='enterprise' AND a.tool='codex')
+                     OR (p.profile='experiment' AND a.tool='opencode' AND f.reason IS NULL)) AND f.reason IS ?",
                 params![tree.path.to_str(), tree.git_dir, id.to_string(), fallback.map(Outcome::name)],
             ).context("Cannot bind the planning checkout. No plan was submitted.")?;
             if let Some(reason) = fallback {
@@ -459,6 +465,7 @@ impl Store {
         if let Submission::AgentRevision(previous, _, attempt, fallback) = submission {
             revision::save(&tx, previous, attempt, &digest(&bytes), fallback)?;
             summary.push_str(&revision::summary(
+                self.profile,
                 previous.revision,
                 fallback.map(Outcome::name).as_deref(),
                 true,
@@ -880,6 +887,7 @@ impl Store {
                 let attempt = match reason {
                     _ if retired(&snapshot, id)? => format!("  {RETIRED}"),
                     Some(reason) => fallback_summary("initial planning", &reason)?,
+                    None if self.profile == Profile::Experiment => "  OpenCode planning".to_owned(),
                     None => "  Codex planning".to_owned(),
                 };
                 summaries.push(format!(

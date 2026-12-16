@@ -3,7 +3,7 @@
 use crate::checkout::patch;
 use crate::failover;
 use crate::planning::verify_selection;
-use crate::settings::Settings;
+use crate::settings::{Profile, Settings};
 use crate::store::live::{Change, History, Stage, Tool};
 use crate::store::{Plan, Store, display_text};
 use crate::worker::{self, Primary};
@@ -34,15 +34,33 @@ pub fn unchanged(
 }
 
 pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<String> {
-    let profile = parse_yaml_mapping(include_str!("../../profiles/enterprise.yaml"))?;
+    let profile = parse_yaml_mapping(match settings.profile {
+        Profile::Enterprise => include_str!("../../profiles/enterprise.yaml"),
+        Profile::Experiment => include_str!("../../profiles/experiment.yaml"),
+    })?;
     let routes = &profile["routes"]["implementer"];
-    ensure!(
-        routes[0].as_str() == Some("codex")
-            && profile["models"]["source"].as_str() == Some("native"),
-        "Check the enterprise implementation route."
-    );
-    let codex = settings.planner_executable("codex")?;
-    let claude = settings.planner_executable("claude");
+    let tool = match settings.profile {
+        Profile::Experiment => {
+            settings.experiment_executable()?;
+            Tool::OpenCode
+        }
+        Profile::Enterprise => {
+            ensure!(
+                routes[0].as_str() == Some("codex")
+                    && profile["models"]["source"].as_str() == Some("native"),
+                "Check the enterprise implementation route."
+            );
+            Tool::Codex
+        }
+    };
+    let (codex, claude) = if tool == Tool::Codex {
+        (
+            settings.planner_executable("codex")?,
+            settings.planner_executable("claude"),
+        )
+    } else {
+        (None, Ok(None))
+    };
     let (tree, before) = worktree::live_checkout(settings, store, plan)?;
     ensure!(
         before.current.is_none(),
@@ -59,7 +77,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         before.patch
     );
     let mut result = Change {
-        tool: Tool::Codex,
+        tool,
         fallback: None,
         stage: Stage::Implementing,
         patch: before.patch.clone(),
@@ -69,7 +87,16 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
     let mut active = store.advance(plan, &tree, &before, &result)?;
     let state = settings.state.join(settings.profile.name());
     unchanged(settings, store, plan, &tree, &active)?;
-    let bytes = {
+    let bytes = if tool == Tool::OpenCode {
+        store.experiment(
+            settings,
+            &tree,
+            &prompt,
+            (plan.id, plan.revision),
+            "implement",
+            |current| unchanged(current, store, plan, &tree, &active),
+        )?
+    } else {
         verify_selection(settings, &plan.target, "codex", codex.as_deref())?;
         let outcome = match &codex {
             Some(path) => {

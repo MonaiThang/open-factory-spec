@@ -4,9 +4,11 @@ mod change_review;
 mod checkout;
 mod checks;
 mod delivery;
+mod experiment;
 mod failover;
 mod independent;
 mod live;
+mod opencode;
 mod planning;
 mod private;
 mod research;
@@ -58,7 +60,7 @@ enum Command {
     },
     /// Reopen a local commit summary and private draft PR.
     Handoff { run_id: Uuid },
-    /// Request an enterprise plan from Codex with Claude Code as a fallback.
+    /// Request a plan with the active profile's approved tools.
     Plan {
         checkout: PathBuf,
         /// Private request file outside Git. The resulting plan requires terminal review.
@@ -117,7 +119,7 @@ enum Command {
         /// Private replacement plan file.
         #[arg(long, required_unless_present = "agent", conflicts_with = "agent")]
         plan: Option<PathBuf>,
-        /// Send the current plan and feedback to an enterprise planner. May consume credits.
+        /// Send the current plan and feedback to the selected planner. May consume credits at work.
         #[arg(long)]
         agent: bool,
     },
