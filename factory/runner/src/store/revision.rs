@@ -152,7 +152,15 @@ fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
             .feedback
             .clone()
             .context("Missing saved plan feedback.")?;
-        (feedback, None, String::new())
+        // Revising a replacement plan does not discard the reviewed change
+        // from an earlier revision. Bind the retained diff to this request too.
+        let patch = super::live::history(db, profile, plan, tree)?.patch;
+        let excerpt = if patch.is_empty() {
+            String::new()
+        } else {
+            format!("\nCurrent staged diff:\n{patch}")
+        };
+        (feedback, None, excerpt)
     };
     let validated =
         display_text(feedback.as_bytes()).context("Invalid saved revision feedback.")?;

@@ -24,6 +24,26 @@ fn calls(fixture: &Fixture) -> String {
 }
 
 #[test]
+fn revising_a_replacement_plan_keeps_the_existing_staged_diff() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+    assert!(fixture.cli(["revise", &id, "--agent"]).status.success());
+    let mut revision = Terminal::review(&fixture, &id);
+    revision.send(b"revise\nCover the remaining case as well\n");
+    assert!(revision.wait().success());
+    let result = fixture.cli(["revise", &id, "--agent"]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_private_summary(&result);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains("Cover the remaining case as well"));
+    assert!(prompt.contains("+private implementation content"));
+    assert_original_patch(&fixture, &repo, &id);
+}
+
+#[test]
 fn a_second_contributor_cannot_review_the_revised_change() {
     let (mut fixture, repo, id) = super::verification::verified();
     reviewer(&mut fixture, "success");
