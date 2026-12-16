@@ -107,6 +107,8 @@ This uses Rovo Dev and may consume credits. No checkout is needed.
 The runner creates a private temporary workspace for the question and a
 deny-by-default configuration for reading the question and searching
 Jira and Confluence. It requires a dated HTTPS source per claim.
+If Rovo cannot access a dated source, it can report just the search
+limitations and what remains uncertain. An empty answer is rejected.
 Check each citation yourself. The runner validates format and integrity,
 and cannot establish the truth or freshness of a claim.
 
@@ -187,7 +189,9 @@ factory review-change RUN-ID --agent
 ```
 
 Only OpenCode receives experiment tasks. The runner selects from your
-private `freeModels` list and checks current pricing before each inference.
+private `freeModels` list. Before each inference, it checks current pricing,
+then rechecks the profile, model list, executable path, checkout and
+workflow. A change to any of these stops the request.
 Each role starts a fresh signed-out session. The reviewer can use the same
 free model in a new session. The experiment database records each model
 before checking availability and stores its outcome. An incomplete entry
@@ -357,10 +361,12 @@ factory implement RUN-ID
 The runner matches the exact event to private settings or validates the
 skill's name, source and content. The ordinary planner sees the change
 request. Inspect the separate private selection at each plan gate. Only
-Grok Build can implement that route. It receives the verified instructions
-or event details over ACP and returns a patch. No shell, tool requests,
-new trigger registration or delegation are permitted. Use the ordinary
-verification and independent review commands afterwards.
+Grok Build can implement that route. After the ACP session starts, the
+runner rechecks the active workflow, checkout and approved selection
+before sending the instructions or event details. Grok returns a patch.
+The session forbids shell access, tool requests, new trigger registration
+and delegation. Use the ordinary verification and independent review
+commands afterwards.
 
 This supports approved events supplied as files. It does not listen for
 webhooks. Grok may keep [local session history](https://docs.grok.com/build/features/sessions).
@@ -393,12 +399,17 @@ Use `factory verify RUN-ID --checks "CHECKS-FILE"`. On Windows, replace
 Unix commands such as `./gradlew` with the project's approved Windows
 commands. The runner captures a Git tree and checks its complete diff
 against the saved patch. Each check runs in a fresh export of that same
-tree without Git metadata or earlier build
-outputs. Use self-contained commands. Checks needing a Git checkout,
-submodules or locally installed project dependencies may fail. SQLite
+tree without Git metadata or earlier build outputs. Use self-contained
+commands. Checks needing a Git checkout, submodules or locally installed
+project dependencies may fail. SQLite
 stores the approved arguments, outcomes and exit codes privately. A
 failure, missing executable or five-minute timeout blocks final approval.
 After interruption, inspect `status`. The runner never replays commands.
+
+When a check finishes or times out, the runner stops remaining processes
+in its Unix process group or Windows job. On Windows, a child started
+before the runner assigns the command to the job can outlive the check.
+Inspect any background services started by the build.
 
 ## Decide on a live change
 
@@ -414,7 +425,15 @@ Inspect the exact patch, evidence and findings. Only the owner can
 approve, and only when all required checks passed. Failed checks still
 go to review. Type `revise` and enter feedback or type `stop` to close the
 run. To reopen a saved review, use `factory review-change RUN-ID` without
-`--agent`. It can also stop an incomplete run.
+`--agent`. It can also stop an incomplete run. Stopping a revision request
+preserves the feedback for later inspection.
+
+If the source checkout moves to another commit, use `factory resume RUN-ID`
+for a summary or `factory review-change RUN-ID` without `--agent` to
+inspect a saved live change. The registration, origin, linked worktree
+and staged patch must still match the saved evidence. You can leave an
+unfinished run open or type `stop`. Start a new run to work from the new
+commit.
 
 For a revision, run [the revision command](#request-a-revised-plan),
 review the new plan and repeat implementation, verification and review.
@@ -447,13 +466,14 @@ factory handoff RUN-ID
 The target must be a local branch at the approved base. Type `commit`
 to create a single local commit on a new `issue/` branch. The runner uses
 the captured Git tree after matching its diff to the reviewed patch.
-It bypasses hooks and does not move either
-checkout. Use this only when repository policy permits that workflow.
+It bypasses hooks and leaves both checkouts in place. Use this only
+when repository policy permits that workflow.
 The draft PR and check summary stay in private SQLite storage. No remote
 branch or pull request is created. Publication needs separate approval.
 If interrupted, use `handoff` to inspect the saved commit and branch.
 Resolve any branch lock and retry `deliver` with the same proposal.
-The runner reuses the saved commit and never replaces another branch.
+The runner reuses the saved commit, including its original author and
+committer, and never replaces another branch.
 Handoff remains readable after the source advances or the linked checkout
 is removed, provided the source registration and origin still match.
 
@@ -478,8 +498,10 @@ The runner saves the ordered attempts and any synthetic patch, check,
 exit code and evidence digest together in the profile's private SQLite
 database. Both `resume` and a repeat `simulate` revalidate the workflow,
 worktree and evidence before reporting the saved result. If interrupted
-before the save, run `simulate`
-again with the original options. `resume` never starts a simulation.
+before the save, run `simulate` again with the original options.
+`resume` never starts a simulation.
+Once you simulate a change, later revisions of that workflow also use
+`simulate`. Start a separate workflow for a live implementation.
 
 A pass means Git accepted the synthetic patch. The simulator never
 implements the plan, executes commands from it or runs project checks.
@@ -617,16 +639,17 @@ and handoff locally without model calls.
 
 1. [Intake](stages/intake.md) checks the profile, repository and requested
    capabilities before disclosing task context.
-2. For an internal question, the researcher returns dated source links.
+2. For an internal question, the researcher cites dated sources for each
+   claim and reports any gaps.
    Research-only requests finish here. A change can use the findings in
    its plan.
 3. The planner proposes a single step with acceptance checks. Review the
-   plan before any worker edits the isolated checkout. For specialist work,
+   plan before requesting a patch. For specialist work,
    the foreman privately shows you the validated trigger or skill. Your
    approval covers that selection and the current plan revision together.
-4. The implementer makes the approved change. The automation worker handles
-   approved triggers and explicit requests for specialist skills listed in
-   the owner's private enterprise settings.
+4. The implementer proposes a patch in a read-only session. For approved
+   triggers or specialist skills, the automation worker proposes it instead.
+   The runner checks and stages the patch in the isolated checkout.
 5. The foreman [runs the agreed checks](stages/verify.md). A reviewer in
    a fresh session examines the result, including any failed checks.
 6. Review the diff or artefact and the evidence. Handoff reports the

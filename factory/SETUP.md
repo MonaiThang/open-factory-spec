@@ -511,7 +511,7 @@ is missing, open the catalogue in a browser and inspect the same fields.
 ```sh
 model='MODEL-ID'
 curl -q -fsSL https://opencode.ai/inference/v1/models |
-	jq -e --arg id "$model" '.data[] | select(.id == $id) | {id, name, owned_by, type, recommended_api, api, capabilities, cost}'
+	jq -e --arg id "$model" '.data[] | select(.id == $id) | {id, name, status, owned_by, type, recommended_api, api, capabilities, cost}'
 ```
 
 In PowerShell, inspect the entry with its nested prices.
@@ -525,7 +525,9 @@ $catalogue.data | Where-Object { $_.id -ceq $model } | ConvertTo-Json -Depth 20
 Require one matching entry with `owned_by` set to `opencode`,
 `recommended_api` set to `chat-completions`, the Chat Completions base URL
 `https://opencode.ai/inference/openai/v1`, `type` set to `chat` and
-`capabilities.tools.supported` set to `true`. Check that
+`capabilities.tools.supported` set to `true`. Exclude entries with status
+`deprecated` or `disabled`. Require `api["chat-completions"].sdk.opencodeai`
+to be `@opencode/ai/providers/openai-compatible`. Check that
 `cost.text.input.price`, `cost.text.output.price` and every applicable
 cache or other usage charge are zero. A free label alone is insufficient.
 
@@ -571,11 +573,14 @@ PowerShell. Replace the example with the actual path. Run
 and repository name against the local `origin`. For both `demo.git` and
 `demo/.git`, register the name as `demo`. Preserve any nested groups in
 `owner`. Keep remote URLs private and leave Git remotes unchanged.
-Preserve the current branch and all uncommitted files. In each verified
-enterprise checkout, run `grok inspect --json` again and repeat all
+Preserve the current branch and all uncommitted files.
+
+Only for enterprise checkouts where the owner requests specialist work,
+run `grok inspect --json` again and repeat the applicable
 [skill eligibility checks](#restore-approved-enterprise-skills). A project
-skill can conflict with or replace the approved source. If any check fails,
-keep that skill unavailable there and leave the private entry unchanged.
+skill can conflict with or replace the approved source. If Grok or a skill
+is unavailable, report that limitation, preserve the private entry and
+continue setting up the other tools.
 
 Back up any existing repository list privately. Merge approved entries in
 `$config/repositories.yaml` by forge, owner, and name. Check with the owner
