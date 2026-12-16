@@ -102,6 +102,7 @@ fn staged(command: &mut Command, base: &str) -> Result<(BTreeSet<String>, String
             "diff",
             "--cached",
             "--patch-with-raw",
+            "--full-index",
             "-z",
             "--no-color",
             "--no-ext-diff",
@@ -346,7 +347,10 @@ mod tests {
         let combined = apply(&linked, EDIT).unwrap();
         assert!(combined.contains("+new\n"));
         assert!(combined.contains("+updated\n"));
-        assert_eq!(combined, git_test(&linked, &["diff", "--cached"]));
+        assert_eq!(
+            combined,
+            git_test(&linked, &["diff", "--cached", "--full-index"])
+        );
         let remaining = apply(&linked, DELETE).unwrap();
         assert_eq!(remaining, snapshot(&linked).unwrap());
         assert!(!remaining.contains("new.txt"));

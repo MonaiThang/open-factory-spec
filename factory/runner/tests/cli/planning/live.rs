@@ -294,6 +294,14 @@ fn execution_denied_is_not_a_confirmed_prelaunch_fallback() {
 }
 
 #[test]
+fn saved_patch_identity_is_independent_of_git_abbreviations() {
+    let (fixture, repo, id) = implemented();
+    fixture.git_output(&repo.path, &["config", "core.abbrev", "16"]);
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+}
+
+#[test]
 fn checkout_drift_blocks_resume_and_never_redispatches() {
     for drift in ["source", "worktree"] {
         let (fixture, repo, id) = implemented();
