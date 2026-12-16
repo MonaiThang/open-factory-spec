@@ -1,43 +1,79 @@
+use crate::failover::{self, Outcome};
 use crate::planning::verify_selection;
 use crate::settings::Settings;
-use crate::store::live::{History, Review, Stage, Tool};
+use crate::store::live::{Change, History, Review, Stage, Tool};
 use crate::store::{self, Decision, Plan, Store};
 use crate::worktree::Prepared;
 use crate::{ask_decision, live, prompt, worker, worktree};
 use anyhow::{Context, Result, bail, ensure};
 use factory::parse_yaml_mapping;
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+use std::process::Command;
 
 const REVIEWER: &str = include_str!("../../workers/reviewer/worker.md");
 
-fn reviewer(
+fn enterprise_review(
     settings: &Settings,
-    history: &History,
-) -> Result<(Tool, &'static str, std::path::PathBuf)> {
-    let routes = parse_yaml_mapping(include_str!("../../profiles/enterprise.yaml"))?;
+    store: &mut Store,
+    plan: &Plan,
+    tree: &Prepared,
+    before: &History,
+    change: &mut Change,
+    prompt: &str,
+) -> Result<(Tool, Vec<u8>, History)> {
+    let profile = parse_yaml_mapping(include_str!("../../profiles/enterprise.yaml"))?;
     ensure!(
-        routes["review"].as_str() == Some("different-tool"),
+        profile["review"].as_str() == Some("different-tool"),
         "Independent review is required."
     );
-    for route in routes["routes"]["reviewer"]
+    let retry = |reason| -> Result<()> {
+        ensure!(
+            profile["retryBy"].as_str() == Some("tool")
+                && failover::retry_policy()?.contains(&reason),
+            "The reviewer did not start and no approved fallback is available."
+        );
+        Ok(())
+    };
+    let state = settings.state.join(settings.profile.name());
+    let mut previous_attempt = None;
+    for route in profile["routes"]["reviewer"]
         .as_sequence()
         .context("No review route.")?
     {
-        let (candidate, name) = match route.as_str() {
-            Some("claude-code") => (Tool::ClaudeCode, "claude"),
-            Some("codex") => (Tool::Codex, "codex"),
-            _ => bail!("Unexpected review route."),
+        let (tool, name, request): (_, _, fn(Command, &Path) -> Result<worker::Primary>) =
+            match route.as_str() {
+                Some("claude-code") => (Tool::ClaudeCode, "claude", worker::claude_attempt),
+                Some("codex") => (Tool::Codex, "codex", worker::codex_draft),
+                _ => bail!("Unexpected review route."),
+            };
+        if before.contributors.contains(&tool) {
+            continue;
+        }
+        let Some(path) = settings.planner_executable(name)? else {
+            verify_selection(settings, &plan.target, name, None)?;
+            retry(Outcome::Unavailable)?;
+            continue;
         };
-        if !history.contributors.contains(&candidate) {
-            if let Some(path) = settings.planner_executable(name)? {
-                return Ok((candidate, name, path));
+        let command = worker::command(&path, &state, &tree.path, prompt)?;
+        change.stage = Stage::Reviewing(tool);
+        let active = store.advance(
+            plan,
+            tree,
+            previous_attempt.as_ref().unwrap_or(before),
+            change,
+        )?;
+        live::unchanged(settings, store, plan, tree, &active)?;
+        verify_selection(settings, &plan.target, name, Some(&path))?;
+        let outcome = request(command, &state)?;
+        verify_selection(settings, &plan.target, name, Some(&path))?;
+        match outcome {
+            worker::Primary::Plan(bytes) => return Ok((tool, bytes, active)),
+            worker::Primary::NotStarted(reason) => {
+                retry(reason)?;
+                live::unchanged(settings, store, plan, tree, &active)?;
+                previous_attempt = Some(active);
             }
-            ensure!(
-                routes["retryBy"].as_str() == Some("tool")
-                    && crate::failover::retry_policy()?
-                        .contains(&crate::failover::Outcome::Unavailable),
-                "The reviewer is unavailable."
-            );
         }
     }
     bail!("No independent reviewer remains. Each candidate contributed or is unavailable.")
@@ -55,7 +91,6 @@ fn dispatch(
         result.stage == Stage::Verified && !result.evidence.is_empty(),
         "Run verify before independent review."
     );
-    let (tool, name, path) = reviewer(settings, before)?;
     let contributors: Vec<_> = before.contributors.iter().map(|tool| tool.name()).collect();
     let prompt = format!(
         "{REVIEWER}\nUse read-only local inspection. Do not run checks, change files, delegate or access external resources. \
@@ -67,21 +102,8 @@ fn dispatch(
         serde_json::to_string(&result.evidence)?,
         result.patch
     );
-    result.stage = Stage::Reviewing(tool);
-    let active = store.advance(plan, tree, before, &result)?;
-    live::unchanged(settings, store, plan, tree, &active)?;
-    verify_selection(settings, &plan.target, name, Some(&path))?;
-    let state = settings.state.join(settings.profile.name());
-    let cmd = worker::command(&path, &state, &tree.path, &prompt)?;
-    let bytes = match tool {
-        Tool::GrokBuild => bail!("Grok cannot review changes."),
-        Tool::ClaudeCode => worker::claude_draft(cmd, &state)?,
-        Tool::Codex => match worker::codex_draft(cmd, &state)? {
-            worker::Primary::Plan(bytes) => bytes,
-            worker::Primary::NotStarted(_) => bail!("Independent review did not start."),
-        },
-    };
-    verify_selection(settings, &plan.target, name, Some(&path))?;
+    let (tool, bytes, active) =
+        enterprise_review(settings, store, plan, tree, before, &mut result, &prompt)?;
     live::unchanged(settings, store, plan, tree, &active)?;
     result.review = Some(Review {
         tool,

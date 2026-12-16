@@ -208,6 +208,25 @@ fn a_started_reviewer_failure_is_not_replayed_or_fallen_back() {
 }
 
 #[test]
+fn an_unavailable_reviewer_cannot_fall_back_to_the_implementer() {
+    let (fixture, _repo, id) = super::verification::verified();
+    let executable = fixture.home.join("claude-stub");
+    fixture.write_private(&executable, "#!/nonexistent-factory-test-interpreter\n");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = fixture.config.join("settings.yaml");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings["executables"]["claude"] = json!(executable);
+    fixture.write_private(&path, serde_json::to_vec(&settings).unwrap());
+
+    let before = calls(&fixture);
+    let mut review = Terminal::spawn(&fixture, &["review-change", &id, "--agent"]);
+    assert!(!review.wait().success(), "{}", text(&review.output));
+    assert!(text(&review.output).contains("No independent reviewer"));
+    assert_eq!(calls(&fixture), before);
+}
+
+#[test]
 fn failed_verification_requires_revision_or_stopping_the_review() {
     let (mut fixture, _repo, id) = super::live::implemented();
     let checks = fixture.home.join("failed-checks.yaml");

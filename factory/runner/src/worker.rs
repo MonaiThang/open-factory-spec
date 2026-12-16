@@ -45,6 +45,16 @@ pub enum Primary {
     NotStarted(Outcome),
 }
 
+// Only OS errors that establish the child did not run can authorise a retry.
+fn start(command: &mut Command, tool: &str) -> Result<Result<Child, Outcome>> {
+    match command.spawn() {
+        Ok(child) => Ok(Ok(child)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(Err(Outcome::Unavailable)),
+        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(Err(Outcome::TransientError)),
+        Err(_) => bail!("Cannot start {tool}."),
+    }
+}
+
 pub fn codex_draft(mut command: Command, state: &Path) -> Result<Primary> {
     let output = tempfile::NamedTempFile::new_in(state)
         .context("Cannot prepare the private plan file.")?
@@ -68,15 +78,9 @@ pub fn codex_draft(mut command: Command, state: &Path) -> Result<Primary> {
         .arg("-");
     // Once started, even a clean checkout cannot rule out external effects.
     // Codex's turn.failed message is free text, not a retry authorisation.
-    let child = match command.spawn() {
+    let child = match start(&mut command, "the Codex CLI")? {
         Ok(child) => child,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Ok(Primary::NotStarted(Outcome::Unavailable));
-        }
-        Err(e) if e.kind() == ErrorKind::WouldBlock => {
-            return Ok(Primary::NotStarted(Outcome::TransientError));
-        }
-        Err(_) => bail!("Cannot start the Codex CLI."),
+        Err(reason) => return Ok(Primary::NotStarted(reason)),
     };
     finish(child, "Codex", TIMEOUT)?;
     Ok(Primary::Plan(store::read_document(&output)?))
@@ -94,10 +98,17 @@ struct ClaudeResult {
     result: String,
 }
 
-pub fn claude_draft(mut command: Command, state: &Path) -> Result<Vec<u8>> {
+pub fn claude_draft(command: Command, state: &Path) -> Result<Vec<u8>> {
+    match claude_attempt(command, state)? {
+        Primary::Plan(bytes) => Ok(bytes),
+        Primary::NotStarted(_) => bail!("Cannot start Claude Code."),
+    }
+}
+
+pub fn claude_attempt(mut command: Command, state: &Path) -> Result<Primary> {
     let mut output =
         tempfile::tempfile_in(state).context("Cannot prepare private Claude output.")?;
-    let child = command
+    command
         .args([
             "--print",
             "--safe-mode",
@@ -110,9 +121,11 @@ pub fn claude_draft(mut command: Command, state: &Path) -> Result<Vec<u8>> {
             output
                 .try_clone()
                 .context("Cannot capture Claude output.")?,
-        )
-        .spawn()
-        .context("Cannot start Claude Code.")?;
+        );
+    let child = match start(&mut command, "Claude Code")? {
+        Ok(child) => child,
+        Err(reason) => return Ok(Primary::NotStarted(reason)),
+    };
     finish(child, "Claude Code", TIMEOUT)?;
     // Bound the JSON envelope separately from the 64 KiB saved plan limit.
     const MAX_RESPONSE: u64 = 1024 * 1024;
@@ -139,7 +152,7 @@ pub fn claude_draft(mut command: Command, state: &Path) -> Result<Vec<u8>> {
             && reply.permission_denials.is_empty(),
         "Claude Code did not return a complete plan without denials."
     );
-    Ok(reply.result.into_bytes())
+    Ok(Primary::Plan(reply.result.into_bytes()))
 }
 
 fn finish(mut child: Child, tool: &str, timeout: Duration) -> Result<()> {

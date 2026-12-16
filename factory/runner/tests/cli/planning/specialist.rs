@@ -233,6 +233,59 @@ fn approved_skill_is_read_in_the_linked_checkout_and_grok_only_returns_a_patch()
 }
 
 #[test]
+fn specialist_review_falls_back_to_codex_only_when_claude_could_not_start() {
+    let unavailable = "#!/nonexistent-factory-test-interpreter\n";
+    let failed = "#!/bin/sh\nprintf 'started\\n' > \"$STUB_DIR/claude-calls\"\nexit 23\n";
+    for (script, fallback) in [(unavailable, true), (failed, false)] {
+        let (fixture, repo) = grok();
+        let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+        let implemented = fixture.cli(["implement", &id]);
+        assert!(
+            implemented.status.success(),
+            "{}",
+            text(&implemented.stderr)
+        );
+
+        let checks = fixture.home.join("checks.yaml");
+        fixture.write_private(&checks, "- kind: test\n  argv: [/usr/bin/true]\n");
+        let mut verify = Terminal::spawn(
+            &fixture,
+            &["verify", &id, "--checks", checks.to_str().unwrap()],
+        );
+        verify.read_until_suffix(Some(b"cancel > "));
+        verify.send(b"run\n");
+        assert!(verify.wait().success(), "{}", text(&verify.output));
+
+        let executable = fixture.home.join("claude-stub");
+        fixture.write_private(&executable, script);
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = fixture.config.join("settings.yaml");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        settings["executables"]["claude"] = json!(executable);
+        write_json(&fixture, &path, settings);
+
+        let mut review = Terminal::spawn(&fixture, &["review-change", &id, "--agent"]);
+        if fallback {
+            review.read_until_suffix(Some(b"> "));
+            let output = text(&review.output);
+            assert!(output.contains("Review by codex"), "{output}");
+            review.send(b"approve\n");
+            assert!(review.wait().success(), "{}", text(&review.output));
+        } else {
+            assert!(!review.wait().success(), "{}", text(&review.output));
+            assert!(fixture.home.join("claude-calls").exists());
+        }
+        let expected = if fallback { "call\ncall\n" } else { "call\n" };
+        let calls = fixture.home.join("calls");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), expected);
+        let mut replay = Terminal::spawn(&fixture, &["review-change", &id, "--agent"]);
+        assert!(!replay.wait().success(), "{}", text(&replay.output));
+        assert_eq!(fs::read_to_string(&calls).unwrap(), expected);
+    }
+}
+
+#[test]
 fn specialist_skill_instructions_cannot_be_staged_in_a_patch() {
     let (fixture, repo) = grok();
     let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
