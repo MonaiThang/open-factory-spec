@@ -129,14 +129,30 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
     private_terminal()?;
     let (tree, before) = worktree::live_checkout(settings, store, plan)?;
     let mut change = verified(&before)?.clone();
-    ensure!(
-        change.stage == Stage::Approved,
-        "A fresh final approval is required before delivery."
-    );
+    let pending = match &change.stage {
+        Stage::Approved => None,
+        Stage::Delivering(draft) => Some(draft.clone()),
+        _ => anyhow::bail!("A fresh final approval is required before delivery."),
+    };
     let text = store::display_text(&store::read_document(file)?)?;
     let proposal: Proposal =
         serde_yaml_ng::from_str(&text).context("Check the private delivery proposal.")?;
     let path = &tree.path;
+    if let Some(draft) = &pending {
+        ensure!(
+            draft.proposal == proposal,
+            "Use the exact approved proposal to resume delivery."
+        );
+        let branch = format!("refs/heads/{}", proposal.branch);
+        if git(path, &["rev-parse", "--verify", &branch])
+            .as_ref()
+            .is_ok_and(|oid| oid == &draft.commit)
+        {
+            change.stage = Stage::Delivered(draft.clone());
+            store.advance(plan, &tree, &before, &change)?;
+            return Ok("Confirmed the existing local delivery. Use handoff.".into());
+        }
+    }
     proposal.validate(path, plan)?;
     let identities = identity(path)?;
     let index = git(path, &["write-tree"])?;
@@ -166,7 +182,10 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
         identity(path)? == identities && git(path, &["write-tree"])? == index,
         "Git identity or staged files changed."
     );
-    let commit = checkout::create_commit(path, &index, &plan.target.base, &proposal.title)?;
+    let commit = match pending {
+        Some(draft) => draft.commit,
+        None => checkout::create_commit(path, &index, &plan.target.base, &proposal.title)?,
+    };
     ensure!(
         git(path, &["show", "-s", "--format=%T %P", &commit])?
             == format!("{} {}", index, plan.target.base),
@@ -187,22 +206,34 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
 
 pub fn handoff(settings: &Settings, store: &Store, plan: &Plan) -> Result<()> {
     private_terminal()?;
-    let (tree, history) = worktree::live_checkout(settings, store, plan)?;
+    plan.verify_saved_approval()?;
+    let current = settings.source_base_matches(&plan.target)?;
+    let initial = worktree::destination(plan.id, &plan.target)?;
+    let store::WorktreeState::Ready(tree) = store.worktree(plan, &initial)? else {
+        anyhow::bail!("Missing delivery registration.")
+    };
+    let history = store.live(plan, &tree)?;
     let change = verified(&history)?;
     let draft = match &change.stage {
         Stage::Delivered(value) | Stage::Delivering(value) => value,
         _ => anyhow::bail!("No delivery is saved."),
     };
     let branch = format!("refs/heads/{}", draft.proposal.branch);
-    let state = if git(&tree.path, &["rev-parse", "--verify", &branch])
-        .ok()
-        .as_deref()
+    let state = if git(
+        Path::new(&plan.target.path),
+        &["rev-parse", "--verify", &branch],
+    )
+    .ok()
+    .as_deref()
         == Some(&draft.commit)
     {
         "Local branch matches the saved commit."
     } else {
         "Local branch missing or changed. Inspect before publishing."
     };
+    if !current {
+        crate::show_status(&["Historical handoff. The source revision changed.".into()])?;
+    }
     crate::show_status(&[format!(
         "Repository {:?}\nBase {}\nCommit {}\n{}\n{}\n{}\nNothing was pushed.",
         plan.target.repository,

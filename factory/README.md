@@ -372,6 +372,10 @@ checkout. Use this only when repository policy permits that workflow.
 The draft PR and check summary stay in private SQLite storage. No remote
 branch or pull request is created. Publication needs separate approval.
 If interrupted, use `handoff` to inspect the saved commit and branch.
+Resolve any branch lock and retry `deliver` with the same proposal.
+The runner reuses the saved commit and never replaces another branch.
+Handoff remains readable after the source advances or the linked checkout
+is removed, provided the source registration and origin still match.
 
 ## Simulate a change
 

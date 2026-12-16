@@ -12,7 +12,7 @@ use crate::private;
 use crate::settings::{BASE_CHANGED, Settings};
 use crate::store::{Plan, Store, WorktreeState};
 
-fn destination(id: Uuid, target: &Target) -> Result<PathBuf> {
+pub fn destination(id: Uuid, target: &Target) -> Result<PathBuf> {
     let source = Path::new(&target.path);
     Ok(source
         .parent()

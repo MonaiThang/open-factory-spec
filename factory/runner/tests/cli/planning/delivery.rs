@@ -161,6 +161,33 @@ fn delivery_creates_one_local_commit_and_a_private_persistent_draft() {
         commit
     );
     assert_worktrees_unchanged(&fixture, &repo, &id, &head);
+    fixture.commit(&repo.path, "advance source");
+    let mut archive = Terminal::spawn(&fixture, &["handoff", &id]);
+    assert!(archive.wait().success(), "{}", text(&archive.output));
+    assert!(text(&archive.output).contains(BODY));
+}
+
+#[test]
+fn retry_after_a_branch_lock_reuses_the_approved_commit() {
+    let (fixture, repo, id) = super::independent::approved_change();
+    let (file, _) = prepare_proposal(&fixture, &repo);
+    let lock = repo.path.join(".git/refs/heads/issue/demo-123.lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    fs::write(&lock, b"busy").unwrap();
+    let mut first = open_delivery(&fixture, &id, &file);
+    first.send(b"commit\n");
+    assert!(!first.wait().success());
+    let mut pending = Terminal::spawn(&fixture, &["handoff", &id]);
+    assert!(pending.wait().success());
+    fs::remove_file(lock).unwrap();
+    let mut retry = Terminal::spawn(
+        &fixture,
+        &["deliver", &id, "--proposal", file.to_str().unwrap()],
+    );
+    retry.send(b"commit\n");
+    assert!(retry.wait().success(), "{}", text(&retry.output));
+    let commit = fixture.git_output(&repo.path, &["rev-parse", BRANCH]);
+    assert!(text(&pending.output).contains(&commit));
 }
 
 #[test]

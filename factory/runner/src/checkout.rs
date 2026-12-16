@@ -196,6 +196,19 @@ pub fn create_commit(path: &Path, tree: &str, base: &str, title: &str) -> Result
 }
 
 pub fn branch_available(path: &Path, branch: &str) -> Result<bool> {
+    // An existing parent ref such as refs/heads/issue also prevents
+    // creating refs/heads/issue/example, even when packed.
+    for (end, _) in branch.match_indices('/') {
+        let parent = format!("refs/heads/{}", &branch[..end]);
+        let mut child = git_command(path)
+            .args(["show-ref", "--verify", "--quiet", &parent])
+            .spawn()?;
+        match wait_for_git(&mut child, Duration::from_secs(15))?.code() {
+            Some(0) => return Ok(false),
+            Some(1) => {}
+            _ => bail!("Cannot verify parent branch names."),
+        }
+    }
     let refs = run_git(
         git_command(path).args([
             "for-each-ref",
