@@ -253,7 +253,7 @@ pub fn preview<'a>(path: &'a Path, patch: &'a str) -> Result<Preview<'a>> {
 
     // Validate the incremental and cumulative results with Git's parser in
     // a disposable index and object directory before changing the worktree.
-    let preview = tempfile::tempdir().context("Cannot prepare the patch preview.")?;
+    let preview = super::worktree_scratch(path)?;
     let index = preview.path().join("index");
     let objects = preview.path().join("objects");
     let worktree = preview.path().join("worktree");

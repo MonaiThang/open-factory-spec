@@ -124,6 +124,46 @@ pub(super) fn implemented() -> (Fixture, Repo, String) {
 }
 
 #[test]
+fn temporary_indexes_and_patch_objects_stay_in_the_private_run_directory() {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    let id = approved(&fixture, &repo);
+    prepare(&fixture, &id);
+    let git = std::env::split_paths(&fixture.env[OsStr::new("PATH")])
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .unwrap();
+    let wrapper = fixture.home.join("git");
+    fixture.write_private(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+if [ -n "${GIT_INDEX_FILE:-}" ]; then
+    printf '%s\n' "$GIT_INDEX_FILE" >> "$HOME/private-indexes"
+fi
+if [ -n "${GIT_OBJECT_DIRECTORY:-}" ]; then
+    printf '%s\n' "$GIT_OBJECT_DIRECTORY" >> "$HOME/private-objects"
+fi
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.env.insert("REAL_GIT".into(), git.into());
+    let output = implement(&fixture, &id);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let tree = fixture.worktree(&repo, &id);
+    for log in ["private-indexes", "private-objects"] {
+        let locations = fs::read_to_string(fixture.home.join(log)).unwrap();
+        assert!(!locations.is_empty());
+        for location in locations.lines() {
+            let scratch = Path::new(location).parent().unwrap();
+            assert_eq!(scratch.parent(), tree.parent());
+            assert!(!scratch.exists());
+        }
+    }
+}
+
+#[test]
 fn stop_during_patch_preview_prevents_staging() {
     stop_during_git("--numstat", true);
 }

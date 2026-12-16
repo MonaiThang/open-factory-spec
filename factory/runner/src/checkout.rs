@@ -385,6 +385,22 @@ fn validate_status(status: &str, allowed: AllowedStatus) -> Result<()> {
     Ok(())
 }
 
+// The verified run directory is private even when the system temporary
+// directory is shared. Git can write tracked names and patch objects here.
+fn worktree_scratch(path: &Path) -> Result<tempfile::TempDir> {
+    let run = path.parent().context("Missing worktree parent.")?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    builder
+        .prefix(".git-check-")
+        .tempdir_in(run)
+        .context("Cannot prepare private Git storage.")
+}
+
 fn check_worktree_status(path: &Path, allowed: AllowedStatus) -> Result<()> {
     use std::io::{BufWriter, Seek};
 
@@ -398,7 +414,7 @@ fn check_worktree_status(path: &Path, allowed: AllowedStatus) -> Result<()> {
     // Git's cached size and timestamps can miss a same-size edit within
     // one second. Rebuild just the modes, object IDs and raw paths so Git
     // checks file contents without refreshing the owner's index.
-    let scratch = tempfile::tempdir().context("Cannot prepare a private index check.")?;
+    let scratch = worktree_scratch(path)?;
     let output = tempfile::tempfile_in(scratch.path())?;
     let root = path.to_owned();
     let mut entries = run_git_with_reader(
