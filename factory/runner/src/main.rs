@@ -293,11 +293,17 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     let checkpoint = match plan.state.as_str() {
         "pending" | "revision_requested" => return review(settings, store, plan),
         "approved" if store.has_live(plan.id)? => {
-            let (_, history) = worktree::live_checkout(settings, store, &plan)?;
-            history
-                .current
-                .map(|change| change.summary())
-                .unwrap_or_else(|| "Ready for implementation.".into())
+            let (_, history, source_current) = worktree::live_checkpoint(settings, store, &plan)?;
+            let summary = match history.current {
+                Some(change) => change.summary(),
+                None if source_current => "Ready for implementation.".into(),
+                None => "This revision has no live implementation.".into(),
+            };
+            if source_current {
+                summary
+            } else {
+                format!("{}\n{summary}", independent::HISTORY_NOTICE)
+            }
         }
         "approved" => match worktree::checkpoint(settings, store, &plan)? {
             worktree::Checkpoint::Paused(reason) => reason.to_owned(),

@@ -45,6 +45,7 @@ pub enum Stage {
     Delivered(crate::delivery::Draft),
     RevisionRequested(String),
     Stopped,
+    StoppedRevision(String),
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,7 +87,7 @@ impl Change {
             Stage::Delivering(_) => "local delivery pending, inspect handoff",
             Stage::Delivered(_) => "local commit and draft PR ready",
             Stage::RevisionRequested(_) => "live change revision_requested",
-            Stage::Stopped => "live change stopped",
+            Stage::Stopped | Stage::StoppedRevision(_) => "live change stopped",
         };
         let fallback = self
             .fallback

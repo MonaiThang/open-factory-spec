@@ -190,6 +190,24 @@ pub fn live_checkout(
 ) -> Result<(Prepared, crate::store::live::History)> {
     plan.verify_saved_approval()?;
     settings.verify_target(&plan.target)?;
+    saved_live_checkout(store, plan)
+}
+
+pub fn live_checkpoint(
+    settings: &Settings,
+    store: &Store,
+    plan: &Plan,
+) -> Result<(Prepared, crate::store::live::History, bool)> {
+    plan.verify_saved_approval()?;
+    let source_current = settings.source_base_matches(&plan.target)?;
+    let (tree, history) = saved_live_checkout(store, plan)?;
+    Ok((tree, history, source_current))
+}
+
+fn saved_live_checkout(
+    store: &Store,
+    plan: &Plan,
+) -> Result<(Prepared, crate::store::live::History)> {
     let WorktreeState::Ready(tree) = store.worktree(plan, &destination(plan.id, &plan.target)?)?
     else {
         anyhow::bail!("Run prepare before implementation.");

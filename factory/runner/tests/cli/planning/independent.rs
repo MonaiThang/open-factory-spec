@@ -287,6 +287,75 @@ fn drift_blocks_review_dispatch_and_stale_owner_approval() {
 }
 
 #[test]
+fn live_review_can_be_reopened_and_stopped_after_the_source_advances() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut pending = open_review(&fixture, &id);
+    pending.send(b"\n");
+    assert!(!pending.wait().success());
+    let before = calls(&fixture);
+    fixture.commit(&repo.path, "advance source");
+
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    assert!(text(&resumed.stdout).contains("Historical live review"));
+    assert_private_summary(&resumed);
+    refused(&fixture, &["review-change", &id, "--agent"]);
+    assert_eq!(calls(&fixture), before);
+
+    for action in [b"approve\n".as_slice(), b"revise\n", b"stop\n"] {
+        let mut historical = Terminal::open(&fixture, "review-change", &id);
+        let output = text(&historical.output);
+        assert!(output.contains("Historical live review"), "{output}");
+        assert!(output.contains(REVIEW), "{output}");
+        assert!(!output.contains("Type approve"), "{output}");
+        historical.send(action);
+        assert_eq!(
+            historical.wait().success(),
+            action == b"stop\n",
+            "{}",
+            text(&historical.output)
+        );
+    }
+
+    let mut reopened = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(reopened.wait().success(), "{}", text(&reopened.output));
+    let output = text(&reopened.output);
+    assert!(output.contains(REVIEW), "{output}");
+    assert!(output.contains("live change stopped"), "{output}");
+    assert_eq!(calls(&fixture), before);
+    assert_original_patch(&fixture, &repo, &id);
+}
+
+#[test]
+fn historical_live_review_rejects_an_unregistered_origin_or_unsaved_patch() {
+    for drift in ["origin", "patch"] {
+        let (fixture, repo, id) = approved_change();
+        fixture.commit(&repo.path, "advance source");
+        if drift == "origin" {
+            fixture.git(
+                &repo.path,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://github.com/acme/other.git",
+                ],
+            );
+        } else {
+            let tree = fixture.worktree(&repo, &id);
+            fs::write(tree.join("implementation.txt"), "unsaved change\n").unwrap();
+        }
+        let before = calls(&fixture);
+        refused(&fixture, &["review-change", &id]);
+        let resumed = fixture.cli(["resume", &id]);
+        assert!(!resumed.status.success(), "{drift}");
+        assert!(!text(&resumed.stdout).contains(REVIEW), "{drift}");
+        assert_eq!(calls(&fixture), before);
+    }
+}
+
+#[test]
 fn review_request_accepts_a_new_plan_without_discarding_the_staged_patch() {
     let (mut fixture, repo, id) = super::verification::verified();
     reviewer(&mut fixture, "success");
@@ -329,5 +398,28 @@ fn stopping_a_review_preserves_the_result_without_another_dispatch() {
     assert!(reopen.wait().success(), "{}", text(&reopen.output));
     assert!(text(&reopen.output).contains(REVIEW));
     assert_eq!(calls(&fixture), saved_calls);
+    assert_original_patch(&fixture, &repo, &id);
+}
+
+#[test]
+fn stopping_a_live_revision_request_preserves_its_saved_feedback() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+    let mut request = Terminal::open(&fixture, "review-change", &id);
+    assert!(text(&request.output).contains(FEEDBACK));
+    request.send(b"stop\n");
+    assert!(request.wait().success());
+
+    let mut reopened = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(reopened.wait().success(), "{}", text(&reopened.output));
+    let output = text(&reopened.output);
+    assert!(output.contains("live change stopped"), "{output}");
+    assert!(output.contains(FEEDBACK), "{output}");
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    assert_private_summary(&resumed);
     assert_original_patch(&fixture, &repo, &id);
 }

@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::Command;
 
 const REVIEWER: &str = include_str!("../../workers/reviewer/worker.md");
+pub const HISTORY_NOTICE: &str = "Historical live review. The source revision changed.";
 
 fn enterprise_review(
     settings: &Settings,
@@ -134,12 +135,24 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "Live change review requires a private terminal."
     );
-    let (tree, mut history) = worktree::live_checkout(settings, store, plan)?;
-    if agent {
-        history = dispatch(settings, store, plan, &tree, &history)?;
-    }
-    let mut change = history.current.clone().context("Run implement first.")?;
+    let (tree, history, source_current) = if agent {
+        let (tree, history) = worktree::live_checkout(settings, store, plan)?;
+        let history = dispatch(settings, store, plan, &tree, &history)?;
+        (tree, history, true)
+    } else {
+        worktree::live_checkpoint(settings, store, plan)?
+    };
+    let mut change = history.current.clone().with_context(|| {
+        if source_current {
+            "Run implement first."
+        } else {
+            "The source revision changed before this revision was implemented."
+        }
+    })?;
     let mut output = io::stdout().lock();
+    if !source_current {
+        writeln!(output, "{HISTORY_NOTICE} Saved evidence is read-only.")?;
+    }
     writeln!(
         output,
         "Repository {:?} at {}\nPlan revision {} SHA-256 {}\n{}\nFull staged change\n{}\nContributors",
@@ -181,18 +194,22 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
     writeln!(output, "{}", change.summary())?;
     let mut input = io::stdin().lock();
     let decision = match &change.stage {
-        Stage::Pending => {
+        Stage::Pending if source_current => {
             ensure!(change.review.is_some(), "Missing independent review.");
             ask_decision(&mut input, &mut output, change.passed())?
         }
         Stage::Approved | Stage::Stopped | Stage::Delivering(_) | Stage::Delivered(_) => {
             return Ok(());
         }
+        Stage::StoppedRevision(feedback) => {
+            writeln!(output, "Stopped revision request. Feedback {feedback:?}")?;
+            return Ok(());
+        }
         other => {
             if let Stage::RevisionRequested(message) = other {
                 writeln!(output, "Revision requested. Feedback {message:?}")?;
             }
-            if matches!(other, Stage::Verified) {
+            if source_current && matches!(other, Stage::Verified) {
                 writeln!(
                     output,
                     "Use review-change RUN-ID --agent to request independent review."
@@ -214,9 +231,27 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
     change.stage = match decision {
         Decision::Approve => Stage::Approved,
         Decision::Revise(message) => Stage::RevisionRequested(message),
-        Decision::Stop => Stage::Stopped,
+        Decision::Stop => match change.stage {
+            Stage::RevisionRequested(feedback) => Stage::StoppedRevision(feedback),
+            _ => Stage::Stopped,
+        },
     };
-    live::unchanged(settings, store, plan, &tree, &history)?;
+    if matches!(change.stage, Stage::Stopped | Stage::StoppedRevision(_)) {
+        // Stop keeps the saved result and performs no checkout or worker action.
+        // Still recheck the selected profile, linked patch and exact saved review.
+        let current = Settings::load()?;
+        ensure!(
+            current.profile == settings.profile && current.state == settings.state,
+            "The selected profile changed."
+        );
+        let (actual, saved, _) = worktree::live_checkpoint(&current, store, plan)?;
+        ensure!(
+            actual == tree && saved == history,
+            "The live change or checkout changed. Check status."
+        );
+    } else {
+        live::unchanged(settings, store, plan, &tree, &history)?;
+    }
     store.advance(plan, &tree, &history, &change)?;
     crate::confirm(&change.summary());
     Ok(())
