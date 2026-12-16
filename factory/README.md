@@ -33,8 +33,9 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- status
 ```
 
 Write one proposed change and its acceptance checks in a private UTF-8
-file outside all Git checkouts. Omit credentials and keep work plans
-separate from personal experiments.
+file outside all Git checkouts. Use non-empty text with ordinary spaces,
+tabs and line breaks. Remove other control and invisible characters.
+Omit credentials and keep work plans separate from personal experiments.
 
 The runner accepts one optional leading UTF-8 byte order mark (BOM).
 It hides the BOM and normalises Windows line endings for display. The
@@ -118,8 +119,9 @@ Other runs receive no research by default.
 
 ## Draft an enterprise plan
 
-Run `init` for the enterprise profile first. Use `plan` only for an
-ordinary change you authorise **both Codex and Claude Code** to plan.
+Run `init` for the enterprise profile first. Use `plan` only when you
+authorise **both Codex and Claude Code** to plan the change. This applies
+to ordinary changes and [specialist work](#use-a-specialist-skill-or-approved-trigger).
 The selected tool receives the request and can read repository content.
 Use approved accounts and a trusted checkout. Review configured hooks,
 MCP servers and file access first. A read-only shell sandbox cannot
@@ -220,6 +222,8 @@ factory review RUN-ID
 ```
 
 The planner receives the saved plan, feedback and any reviewed patch.
+The staged diff stays available even if you request another revision of
+the replacement plan.
 It reads the same detached checkout at the original base. A manual
 `start --workflow` creates its checkout on first use. The replacement
 always needs a fresh terminal decision.
@@ -524,8 +528,13 @@ once. An omitted outcome defaults to `success`.
 
 | Profile | First attempt | Fallback | Contributor in this example |
 | --- | --- | --- | --- |
-| Enterprise | `codex` | `claude-code` | `claude-code` |
+| Enterprise, ordinary change | `codex` | `claude-code` | `claude-code` |
 | Experiment | `opencode/simulated-a` | `opencode/simulated-b` | `opencode` |
+
+For an approved enterprise specialist change, the simulator tries only
+`grok-build`. Supply at most one implementation outcome. A rate limit
+pauses the rehearsal. If Grok succeeds, both Claude Code and Codex can
+review the simulated patch, subject to earlier contributions.
 
 Both OpenCode names are fictional. The simulator makes no model calls,
 spends no credits and performs no live pricing checks.

@@ -19,8 +19,9 @@ checks or create a [delivery](README.md#prepare-a-local-commit-and-draft-pull-re
 
 ## 1. Choose a shell and check Git
 
-Run `git --version`. Use Git 2.23 or later for `git switch`. If Git is
-missing, use the installation method for your system with the owner's approval.
+Run `git --version`. Use a current Git release that supports `git switch`
+and the absolute path check in step 2. If Git is missing or needs an
+update, use the installation method for your system with the owner's approval.
 
 | System | Shell | Install Git |
 | --- | --- | --- |
@@ -95,7 +96,12 @@ Stop if the branches have diverged.
 
 From the parent directory of a fresh clone, run `cd open-factory-spec`
 in a Unix shell or `Set-Location -LiteralPath open-factory-spec` in PowerShell.
-In the checkout, run `git remote`. If `upstream` is missing, add it once.
+In the checkout, run `git rev-parse --path-format=absolute --git-path index`.
+Expect exactly one absolute path. Older Git versions can echo an unsupported
+option and still return success. If the result is different, update Git
+using step 1 and repeat this check before continuing.
+
+Run `git remote`. If `upstream` is missing, add it once.
 
 ```sh
 git remote add upstream https://github.com/warpdotdev/open-factory-spec.git
@@ -303,7 +309,7 @@ paths. A successful `init` does not verify skills or launch a planner.
 
 ## 4. Check the requested tools
 
-Check only the requested profiles. Private `executables` settings do not
+Check only the tools requested for each profile. Private `executables` settings do not
 change the shell's search order. Check each configured path on this
 machine before running it. Substitute that path for the command name in
 every example, including sign-ins. For example, use `"$grokPath" inspect`
@@ -398,7 +404,9 @@ If signed out, ask the owner to run `claude auth login` with the same
 executable. Confirm support for `--print`, `--safe-mode`, `--strict-mcp-config`,
 `--no-session-persistence`, `--permission-mode plan`, `--permission-prompts none`,
 `--tools` and `--output-format json`. Report any missing options.
-The runner can switch to Claude only when it confirms Codex did not start.
+For ordinary planning and implementation, the runner can switch to Claude
+only when it confirms Codex did not start. For independent review, it
+tries Claude first unless Claude contributed to the change.
 
 ### Verify the other enterprise tools
 
@@ -429,7 +437,8 @@ bin directory. Verify the original `agent` still resolves to the same tool.
 
 ### Restore approved enterprise skills
 
-Skip this step if no enterprise skills are requested or listed. A copy under
+Skip to [specialist sessions](#verify-specialist-sessions-and-triggers)
+if no enterprise skills are requested or listed. A copy under
 `$config/skills/` alone does not install a [Grok skill](https://docs.grok.com/build/features/skills-plugins-marketplaces).
 
 1. Run [`grok inspect --json`](https://docs.grok.com/build/cli/reference)
@@ -445,7 +454,11 @@ Skip this step if no enterprise skills are requested or listed. A copy under
 3. Run `grok inspect --json` again after any installation. In `skills`,
    require one enabled match for the exact name, with `userInvocable` set
    to `true` and `collidesWith` absent or empty. Require both `source.type`
-   and `source.path`. If any check fails, keep the skill unavailable.
+   and `source.path`. The absolute path must identify a regular file
+   without a symbolic link at the filename. Require non-empty UTF-8
+   instructions of at most 64 KiB with the same text restrictions as a
+   [manual plan](README.md#review-a-plan-locally). If any check fails,
+   keep the skill unavailable.
    Otherwise compare both values with the approved entry, if present.
 4. For a new skill, an older name-only entry or a changed source (including
    a new home directory), ask the owner to confirm the exact source privately
@@ -459,12 +472,17 @@ For live specialist work, approve only self-contained instructions. The
 runner passes the verified `SKILL.md` body to Grok. It disables tool calls
 and does not supply other files or run scripts from the skill folder.
 
-Grok needs [ACP support](https://docs.grok.com/build/cli/headless-scripting#acp).
+### Verify specialist sessions and triggers
+
+For enterprise skills or triggers, verify that Grok supports
+[ACP](https://docs.grok.com/build/cli/headless-scripting#acp).
 Use `executables.grok` for a verified override. The runner stops unless
 `grok inspect --json` explicitly reports empty `hooks` and `mcpServers`.
-Check local session retention before sharing private material. For an
-approved event, verify the original source and event with the owner and
-add just that event to private settings. Keep the original data private.
+Check local session retention before sharing private material.
+
+For each requested trigger, verify the source, event identifier and
+details with the owner. Add one entry per approved event to private
+settings. The runner requires an exact match. Keep the original data private.
 
 ```yaml
 specialistTriggers:
@@ -623,9 +641,11 @@ experiments.
 ## 6. Verify the setup
 
 From the factory checkout, check `cargo --version` and `rustc --version`.
-The [runner](runner/Cargo.toml) requires [stable Rust](https://rustup.rs/)
-1.89 or later. If the compiler is older, update the toolchain with the
-owner's approval and recheck both versions. Cargo uses the committed
+The [runner](runner/Cargo.toml) requires stable Rust 1.89 or later. If
+either command is missing, install the stable toolchain with
+[rustup](https://rustup.rs/) after obtaining the owner's approval. If
+the compiler is older, update the toolchain with the owner's approval.
+Reopen the shell if needed and recheck both versions. Cargo uses the committed
 lockfile and compiles the bundled SQLite library. Confirm the owner's
 approval before installing tools or fetching dependencies.
 
@@ -716,15 +736,15 @@ From the factory repository root, build the standalone executable in
 PowerShell. Keep its absolute path for use in the same terminal.
 
 ```powershell
-cargo build --locked --release --manifest-path factory/runner/Cargo.toml
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target-dir factory/runner/target
 if ($LASTEXITCODE -ne 0) { throw 'Factory build failed' }
 $factory = (Resolve-Path -LiteralPath '.\factory\runner\target\release\factory.exe').Path
 & $factory status
 ```
 
-Use `& $factory` in place of `factory` in the guide. If you set
-`CARGO_TARGET_DIR`, use its release directory instead. For WSL, follow
-the Linux instructions below.
+Use `& $factory` in place of `factory` in the guide. The explicit
+`--target-dir` overrides `CARGO_TARGET_DIR` for this build.
+For WSL, follow the Linux instructions below.
 
 ### Make the command available across checkouts on macOS and Linux
 
@@ -734,9 +754,9 @@ already uses that name, confirm which installation to keep before replacing
 anything. From the factory repository root, for a fresh installation run
 
 ```sh
-cargo build --locked --release --manifest-path factory/runner/Cargo.toml
-mkdir -p "$HOME/.local/bin"
-install -m 700 factory/runner/target/release/factory "$HOME/.local/bin/factory"
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml --target-dir factory/runner/target &&
+mkdir -p "$HOME/.local/bin" &&
+install -m 700 factory/runner/target/release/factory "$HOME/.local/bin/factory" &&
 cmp factory/runner/target/release/factory "$HOME/.local/bin/factory"
 ```
 
