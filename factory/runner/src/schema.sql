@@ -75,6 +75,18 @@ CREATE TABLE IF NOT EXISTS revision_attempts (
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 
+-- Each live result is bound to its plan approval, registered worktree
+-- and the previous live revision. Never mix live and simulated evidence.
+CREATE TABLE IF NOT EXISTS live_changes (
+    run_id TEXT NOT NULL REFERENCES worktrees(run_id),
+    revision INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
 -- The simulated output and its one check are a single checkpoint.
 -- These records are never evidence for a real change approval.
 CREATE TABLE IF NOT EXISTS simulations (

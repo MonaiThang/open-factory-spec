@@ -14,7 +14,7 @@ pub struct Revision {
     fingerprint: String,
 }
 
-fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Result<()> {
+pub(super) fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Result<()> {
     ensure!(
         profile == Profile::Enterprise && plan.workflow,
         "Agent-assisted revision requires an enterprise workflow."
@@ -66,7 +66,12 @@ fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn confirm_tree(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> Result<()> {
+pub(super) fn confirm_tree(
+    db: &Connection,
+    profile: Profile,
+    plan: &Plan,
+    tree: &Prepared,
+) -> Result<()> {
     let ready: bool = db.query_row(
         "SELECT EXISTS (
              SELECT 1 FROM worktrees WHERE run_id=? AND revision=? AND profile=?

@@ -1,15 +1,11 @@
 //! Explicit read-only planning. Only a confirmed failure to start can switch tools.
 
-use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::worker::{Primary, claude_draft, codex_draft, command};
+use anyhow::{Context, Result, ensure};
 use factory::parse_yaml_mapping;
-use serde::Deserialize;
 use uuid::Uuid;
-use wait_timeout::ChildExt;
 
 use crate::checkout::Target;
 use crate::failover::{self, Outcome};
@@ -18,9 +14,8 @@ use crate::store::{self, Plan, Revision, Store};
 use crate::worktree::{self, Prepared};
 
 const PLANNER: &str = include_str!("../../workers/planner/worker.md");
-const TIMEOUT: Duration = Duration::from_secs(600);
 
-fn verify_selection(
+pub(crate) fn verify_selection(
     settings: &Settings,
     target: &Target,
     name: &str,
@@ -180,159 +175,5 @@ impl<'a> Planner<'a> {
                 store.submit_revision(plan, &tree, revision, bytes, fallback)
             }
         }
-    }
-}
-
-fn command(program: &Path, state: &Path, checkout: &Path, prompt: &str) -> Result<Command> {
-    // An anonymous file keeps the request out of process arguments and avoids
-    // a blocked pipe write when a CLI exits or stalls before reading stdin.
-    let mut input =
-        tempfile::tempfile_in(state).context("Cannot prepare private planner input.")?;
-    input
-        .write_all(prompt.as_bytes())
-        .and_then(|()| input.rewind())
-        .context("Cannot write private planner input.")?;
-
-    let mut command = Command::new(program);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(key);
-        }
-    }
-    command
-        .current_dir(checkout)
-        .env("PWD", checkout)
-        .env_remove("OLDPWD")
-        .stdin(input)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    Ok(command)
-}
-
-enum Primary {
-    Plan(Vec<u8>),
-    NotStarted(Outcome),
-}
-
-fn codex_draft(mut command: Command, state: &Path) -> Result<Primary> {
-    let output = tempfile::NamedTempFile::new_in(state)
-        .context("Cannot prepare the private plan file.")?
-        .into_temp_path();
-    command.args([
-        "--ask-for-approval",
-        "never",
-        "exec",
-        "--sandbox",
-        "read-only",
-        "--ephemeral",
-        "--color",
-        "never",
-    ]);
-    for feature in ["apps", "plugins", "multi_agent", "multi_agent_v2"] {
-        command.args(["--disable", feature]);
-    }
-    command
-        .args(["-c", "web_search=\"disabled\"", "--output-last-message"])
-        .arg(&output)
-        .arg("-");
-    // Once started, even a clean checkout cannot rule out external effects.
-    // Codex's turn.failed message is free text, not a retry authorisation.
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Ok(Primary::NotStarted(Outcome::Unavailable));
-        }
-        Err(e) if e.kind() == ErrorKind::WouldBlock => {
-            return Ok(Primary::NotStarted(Outcome::TransientError));
-        }
-        Err(_) => bail!("Cannot start the Codex CLI."),
-    };
-    finish(child, "Codex", TIMEOUT)?;
-    Ok(Primary::Plan(store::read_document(&output)?))
-}
-
-#[derive(Deserialize)]
-struct ClaudeResult {
-    #[serde(rename = "type")]
-    kind: String,
-    subtype: String,
-    is_error: bool,
-    stop_reason: String,
-    terminal_reason: Option<String>,
-    permission_denials: Vec<serde::de::IgnoredAny>,
-    result: String,
-}
-
-fn claude_draft(mut command: Command, state: &Path) -> Result<Vec<u8>> {
-    let mut output =
-        tempfile::tempfile_in(state).context("Cannot prepare private Claude output.")?;
-    let child = command
-        .args([
-            "--print",
-            "--safe-mode",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-        ])
-        .args(["--permission-mode", "plan", "--permission-prompts", "none"])
-        .args(["--tools", "Read,Glob,Grep", "--output-format", "json"])
-        .stdout(
-            output
-                .try_clone()
-                .context("Cannot capture Claude output.")?,
-        )
-        .spawn()
-        .context("Cannot start Claude Code.")?;
-    finish(child, "Claude Code", TIMEOUT)?;
-    // Bound the JSON envelope separately from the 64 KiB saved plan limit.
-    const MAX_RESPONSE: u64 = 1024 * 1024;
-    let mut bytes = Vec::new();
-    output
-        .rewind()
-        .and_then(|()| output.take(MAX_RESPONSE + 1).read_to_end(&mut bytes))
-        .context("Cannot read Claude Code output.")?;
-    ensure!(
-        bytes.len() <= MAX_RESPONSE as usize,
-        "Claude Code response is too large."
-    );
-    let reply: ClaudeResult =
-        serde_json::from_slice(&bytes).context("Invalid Claude Code response.")?;
-    ensure!(
-        reply.kind == "result"
-            && reply.subtype == "success"
-            && !reply.is_error
-            && reply.stop_reason == "end_turn"
-            && reply
-                .terminal_reason
-                .as_deref()
-                .is_none_or(|reason| reason == "completed")
-            && reply.permission_denials.is_empty(),
-        "Claude Code did not return a complete plan without denials."
-    );
-    Ok(reply.result.into_bytes())
-}
-
-fn finish(mut child: Child, tool: &str, timeout: Duration) -> Result<()> {
-    match child.wait_timeout(timeout) {
-        Ok(Some(status)) if status.success() => Ok(()),
-        Ok(Some(_)) => bail!("{tool} planning failed. Check the CLI and sign-in before retrying."),
-        _ => {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{tool} planning did not finish. Inspect the attempt before retrying.")
-        }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stalled_planner_is_stopped_without_waiting_for_its_normal_exit() {
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let error =
-            finish(command.spawn().unwrap(), "Codex", Duration::from_millis(20)).unwrap_err();
-        assert!(error.to_string().contains("did not finish"));
     }
 }

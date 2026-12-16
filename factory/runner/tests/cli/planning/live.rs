@@ -1,0 +1,321 @@
+use super::*;
+
+const PATCH: &str = "diff --git a/implementation.txt b/implementation.txt\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/implementation.txt\n\
+@@ -0,0 +1 @@\n\
++private implementation content\n";
+
+fn codex(fixture: &mut Fixture, repo: &Repo, mode: &str) {
+    planner(fixture, repo, mode);
+    fixture.write_private(&fixture.home.join("patch"), PATCH);
+    let executable = fixture.home.join("planner-stub");
+    let script = fs::read_to_string(&executable).unwrap().replace(
+        "printf 'private final plan: inspect and improve the widget\\n' > \"$out\"",
+        "cat \"$STUB_DIR/patch\" > \"$out\"",
+    );
+    assert!(script.contains("cat \"$STUB_DIR/patch\" > \"$out\""));
+    fixture.write_private(&executable, script);
+    fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn claude(fixture: &mut Fixture) {
+    super::claude::claude(fixture, "success");
+    fixture.write_private(
+        &fixture.home.join("response"),
+        serde_json::to_vec(&json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": PATCH, "permission_denials": [], "stop_reason": "end_turn"
+        }))
+        .unwrap(),
+    );
+}
+
+fn approved(fixture: &Fixture, repo: &Repo) -> String {
+    let id = fixture.start_workflow_with_plan(repo, PLAN);
+    let mut review = Terminal::review(fixture, &id);
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+    id
+}
+
+fn prepare(fixture: &Fixture, id: &str) {
+    let result = fixture.cli(["prepare", id]);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+}
+
+fn implement(fixture: &Fixture, id: &str) -> Output {
+    fixture.cli(["implement", id])
+}
+
+fn calls(fixture: &Fixture) -> String {
+    fs::read_to_string(fixture.home.join("calls")).unwrap_or_default()
+}
+
+fn assert_no_private(fixture: &Fixture, output: &Output) {
+    assert_private(fixture, output);
+    let combined = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    for secret in [
+        PATCH,
+        "private implementation content",
+        "implementation.txt",
+    ] {
+        assert!(
+            !combined.contains(secret),
+            "disclosed {secret:?}: {combined}"
+        );
+    }
+}
+
+fn assert_worker_input(fixture: &Fixture, repo: &Repo, id: &str) {
+    let tree = fixture.worktree(repo, id);
+    let base = fixture.git_output(&repo.path, &["rev-parse", "HEAD"]);
+    let args = fs::read_to_string(fixture.home.join("args")).unwrap();
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains(PLAN.trim()));
+    assert!(prompt.contains(&base));
+    assert!(!args.contains(PLAN.trim()));
+    assert!(!args.contains(&base));
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("cwd")).unwrap().trim(),
+        tree.to_str().unwrap()
+    );
+}
+
+fn assert_staged(fixture: &Fixture, repo: &Repo, id: &str) {
+    let tree = fixture.worktree(repo, id);
+    assert_eq!(
+        fs::read_to_string(tree.join("implementation.txt")).unwrap(),
+        "private implementation content\n"
+    );
+    assert_eq!(
+        fixture.git_output(&tree, &["diff", "--cached", "--name-status"]),
+        "A\timplementation.txt"
+    );
+    assert!(
+        fixture
+            .git_output(&tree, &["diff", "--name-only"])
+            .is_empty()
+    );
+    assert!(!repo.path.join("implementation.txt").exists());
+    assert!(
+        fixture
+            .git_output(&repo.path, &["status", "--porcelain"])
+            .is_empty()
+    );
+    assert_eq!(
+        fixture.git_output(&tree, &["rev-parse", "HEAD"]),
+        fixture.git_output(&repo.path, &["rev-parse", "HEAD"])
+    );
+}
+
+pub(super) fn implemented() -> (Fixture, Repo, String) {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    let id = approved(&fixture, &repo);
+    prepare(&fixture, &id);
+    let output = implement(&fixture, &id);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_no_private(&fixture, &output);
+    (fixture, repo, id)
+}
+
+#[test]
+fn codex_returns_a_patch_that_is_staged_only_in_the_reviewed_worktree() {
+    let (fixture, repo, id) = implemented();
+    assert_staged(&fixture, &repo, &id);
+    assert_worker_input(&fixture, &repo, &id);
+    let args = fs::read_to_string(fixture.home.join("args")).unwrap();
+    let args: Vec<_> = args.lines().collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--sandbox", "read-only"])
+    );
+    assert_eq!(args.last(), Some(&"-"));
+    assert_eq!(calls(&fixture), "call\n");
+
+    for command in ["status", "resume"] {
+        let result = fixture.cli([command, &id]);
+        assert!(
+            result.status.success(),
+            "{command}: {}",
+            text(&result.stderr)
+        );
+        assert_no_private(&fixture, &result);
+    }
+    let replay = implement(&fixture, &id);
+    assert!(!replay.status.success());
+    assert_no_private(&fixture, &replay);
+    assert_eq!(calls(&fixture), "call\n");
+    assert_staged(&fixture, &repo, &id);
+}
+
+#[test]
+fn claude_fallback_receives_the_same_private_input_without_write_tools() {
+    let (mut fixture, repo) = registered_checkout();
+    claude(&mut fixture);
+    let id = approved(&fixture, &repo);
+    prepare(&fixture, &id);
+    let result = implement(&fixture, &id);
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    assert_no_private(&fixture, &result);
+    assert_staged(&fixture, &repo, &id);
+    assert_worker_input(&fixture, &repo, &id);
+    let args = fs::read_to_string(fixture.home.join("args")).unwrap();
+    let args: Vec<_> = args.lines().collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--permission-mode", "plan"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--tools", "Read,Glob,Grep"])
+    );
+    assert_eq!(calls(&fixture), "call\n");
+    assert!(!implement(&fixture, &id).status.success());
+    assert_eq!(calls(&fixture), "call\n");
+}
+
+#[test]
+fn implementation_requires_an_approved_enterprise_workflow_and_prepared_checkout() {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    let manual = fixture.start(&repo, PLAN);
+    fixture
+        .enterprise_db()
+        .execute(
+            "UPDATE plans SET state='approved', decided_at=CURRENT_TIMESTAMP WHERE run_id=?",
+            [&manual],
+        )
+        .unwrap();
+    let pending = fixture.start_workflow_with_plan(&repo, PLAN);
+    let unprepared = approved(&fixture, &repo);
+    for id in [&manual, &pending, &unprepared] {
+        let result = implement(&fixture, id);
+        assert!(!result.status.success());
+        assert_no_private(&fixture, &result);
+    }
+    assert!(calls(&fixture).is_empty());
+
+    let experiment = Fixture::new();
+    let repo = experiment.repo("checkout", "experiment-demo");
+    experiment.set_repositories(&[], &[repo.config()]);
+    experiment.set_profile("experiment");
+    experiment.init();
+    let id = experiment.approved_workflow_in(&repo, "experiment");
+    prepare(&experiment, &id);
+    assert!(!implement(&experiment, &id).status.success());
+}
+
+#[test]
+fn simulation_and_live_implementation_cannot_share_a_run() {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    let simulated = approved(&fixture, &repo);
+    prepare(&fixture, &simulated);
+    assert!(fixture.cli(["simulate", &simulated]).status.success());
+    let result = implement(&fixture, &simulated);
+    assert!(!result.status.success());
+    assert_no_private(&fixture, &result);
+    assert!(calls(&fixture).is_empty());
+
+    // A previous revision's simulation still excludes live implementation.
+    let mut review = Terminal::open(&fixture, "review-change", &simulated);
+    review.send(b"revise\nadd coverage\n");
+    assert!(review.wait().success());
+    let replacement = fixture.home.join("replacement-plan");
+    fixture.write_private(&replacement, PLAN);
+    let revised = fixture
+        .command()
+        .args(["revise", &simulated, "--plan"])
+        .arg(&replacement)
+        .output()
+        .unwrap();
+    assert!(revised.status.success(), "{}", text(&revised.stderr));
+    let mut review = Terminal::review(&fixture, &simulated);
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+    prepare(&fixture, &simulated);
+    assert!(!implement(&fixture, &simulated).status.success());
+    assert!(calls(&fixture).is_empty());
+
+    let live = approved(&fixture, &repo);
+    prepare(&fixture, &live);
+    assert!(implement(&fixture, &live).status.success());
+    let result = fixture.cli(["simulate", &live]);
+    assert!(!result.status.success());
+    assert_no_private(&fixture, &result);
+    assert_eq!(calls(&fixture), "call\n");
+}
+
+#[test]
+fn a_started_worker_failure_is_never_retried_or_sent_to_fallback() {
+    for mode in ["failed", "rate-limit", "missing", "malformed", "oversized"] {
+        let (mut fixture, repo) = registered_checkout();
+        codex(&mut fixture, &repo, mode);
+        let id = approved(&fixture, &repo);
+        prepare(&fixture, &id);
+        let first = implement(&fixture, &id);
+        assert!(!first.status.success(), "{mode}: {}", text(&first.stdout));
+        assert_no_private(&fixture, &first);
+        let repeat = implement(&fixture, &id);
+        assert!(!repeat.status.success(), "{mode}");
+        assert_no_private(&fixture, &repeat);
+        for command in ["status", "resume", "simulate"] {
+            let result = fixture.cli([command, &id]);
+            assert_no_private(&fixture, &result);
+        }
+        assert_eq!(calls(&fixture), "call\n", "{mode}");
+        assert!(
+            fixture
+                .git_output(&repo.path, &["status", "--porcelain"])
+                .is_empty()
+        );
+        assert!(!repo.path.join("implementation.txt").exists());
+    }
+}
+
+#[test]
+fn execution_denied_is_not_a_confirmed_prelaunch_fallback() {
+    let (mut fixture, repo) = registered_checkout();
+    codex(&mut fixture, &repo, "success");
+    fs::set_permissions(
+        fixture.home.join("planner-stub"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let id = approved(&fixture, &repo);
+    prepare(&fixture, &id);
+    let result = implement(&fixture, &id);
+    assert!(!result.status.success());
+    assert_no_private(&fixture, &result);
+    assert!(calls(&fixture).is_empty());
+}
+
+#[test]
+fn checkout_drift_blocks_resume_and_never_redispatches() {
+    for drift in ["source", "worktree"] {
+        let (fixture, repo, id) = implemented();
+        if drift == "source" {
+            fixture.commit(&repo.path, "advance source");
+        } else {
+            fs::write(
+                fixture.worktree(&repo, &id).join("private-owner-edit"),
+                "owner content",
+            )
+            .unwrap();
+        }
+        let resumed = fixture.cli(["resume", &id]);
+        assert!(
+            !resumed.status.success(),
+            "{drift}: {}",
+            text(&resumed.stdout)
+        );
+        assert_no_private(&fixture, &resumed);
+        let replay = implement(&fixture, &id);
+        assert!(!replay.status.success());
+        assert_no_private(&fixture, &replay);
+        assert_eq!(calls(&fixture), "call\n");
+    }
+}

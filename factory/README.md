@@ -4,8 +4,8 @@
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal
 decisions in SQLite. You can supply a plan yourself or
 [request an enterprise plan](#draft-an-enterprise-plan).
-`plan` and `revise RUN-ID --agent` call live agents and may consume credits. Implementation,
-independent review and the final decision still use a synthetic patch.
+`plan`, `revise RUN-ID --agent` and `implement` call live agents and may
+consume credits. Live changes remain local and separate from simulations.
 
 ## Review a plan locally
 
@@ -241,6 +241,32 @@ Once a worktree is ready, missing files or local changes, including ignored
 files, block verification. The runner never cleans, resets or removes a
 worktree.
 
+## Implement an approved change
+
+Use a trusted enterprise checkout and the verified tools from setup.
+After approving a workflow and running `prepare`, authorise one live
+implementation with the installed command.
+
+```sh
+factory implement RUN-ID
+factory resume RUN-ID
+```
+
+Codex receives the approved plan, pinned base and staged diff in a
+read-only session. Claude Code can take over only under the same
+pre-launch rules as planning. The runner previews the returned incremental
+Git patch in a disposable index before applying it to the linked checkout
+and staging it there. The original checkout, branch and index stay intact.
+Keep each change small. The runner accepts text patches up to 64 KiB,
+including Git headers, with ordinary file additions, edits and deletions.
+It rejects binary files, symlinks, submodules and file mode changes.
+
+SQLite records the attempt before dispatch and binds the resulting staged
+diff to this plan and checkout. A repeated command cannot replay an attempt.
+If a tool stops unexpectedly, inspect the retained checkout before starting
+a new run. Use `status` for a summary and `resume` to compare the worktree
+with saved evidence. Never mix live changes and rehearsals on one run.
+
 ## Simulate a change
 
 Both profiles support simulation. Keep the same profile and run ID you
@@ -390,12 +416,11 @@ Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
 `prepare`, `simulate` and `review-change`. For `plan`, check the
 [enterprise CLIs](SETUP.md#verify-codex-for-enterprise-use) first.
 
-## Planned agent workflow
+## Agent workflow
 
 [The blueprint](factory.yaml) describes the full workflow. Live support
-currently covers enterprise planning and revisions with Codex and a Claude Code
-fallback before Codex starts. Other agents, project checks and real
-changes are pending.
+currently covers enterprise planning, revisions and implementation with
+Codex and a Claude Code fallback before Codex starts.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification

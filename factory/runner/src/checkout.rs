@@ -1,3 +1,5 @@
+pub mod patch;
+
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};

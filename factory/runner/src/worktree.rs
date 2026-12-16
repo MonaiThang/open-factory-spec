@@ -151,7 +151,6 @@ fn verify(target: &Target, path: &Path) -> Result<String> {
             && git(path, &["rev-parse", "--symbolic-full-name", "HEAD"])? == "HEAD",
         "The worktree must be detached at the approved base commit."
     );
-    checkout::check_clean(path)?;
     admin
         .into_os_string()
         .into_string()
@@ -159,11 +158,45 @@ fn verify(target: &Target, path: &Path) -> Result<String> {
 }
 
 pub fn verify_ready(target: &Target, saved: Prepared) -> Result<Prepared> {
+    verify_registration(target, &saved)?;
+    checkout::check_clean(&saved.path)?;
+    Ok(saved)
+}
+
+fn verify_registration(target: &Target, saved: &Prepared) -> Result<()> {
     ensure!(
         verify(target, &saved.path)? == saved.git_dir,
         "The worktree registration changed."
     );
-    Ok(saved)
+    Ok(())
+}
+
+pub fn verify_patch(target: &Target, tree: &Prepared, expected: &str) -> Result<()> {
+    verify_registration(target, tree)?;
+    if expected.is_empty() {
+        return checkout::check_clean(&tree.path);
+    }
+    ensure!(
+        checkout::patch::snapshot(&tree.path)? == expected,
+        "The worktree differs from the recorded change. Inspect it privately."
+    );
+    Ok(())
+}
+
+pub fn live_checkout(
+    settings: &Settings,
+    store: &Store,
+    plan: &Plan,
+) -> Result<(Prepared, crate::store::live::History)> {
+    plan.verify_saved_approval()?;
+    settings.verify_target(&plan.target)?;
+    let WorktreeState::Ready(tree) = store.worktree(plan, &destination(plan.id, &plan.target)?)?
+    else {
+        anyhow::bail!("Run prepare before implementation.");
+    };
+    let history = store.live(plan, &tree)?;
+    verify_patch(&plan.target, &tree, &history.patch)?;
+    Ok((tree, history))
 }
 
 // A fresh planning attempt has no approved plan. Never adopt or replace
@@ -179,6 +212,7 @@ pub fn for_planning(id: Uuid, target: &Target) -> Result<Prepared> {
     private::check_worktree_slot(&path)?;
     checkout::add_worktree(target, &path, &lock)?;
     let git_dir = verify(target, &path)?;
+    checkout::check_clean(&path)?;
     Ok(Prepared { path, git_dir })
 }
 
@@ -257,6 +291,7 @@ fn prepare_checkout(settings: &Settings, store: &mut Store, plan: &Plan) -> Resu
         checkout::add_worktree(&plan.target, &path, &lock)?;
     }
     let git_dir = verify(&plan.target, &path)?;
+    checkout::check_clean(&path)?;
     settings.verify_target(&plan.target)?;
     store.finish_worktree(plan, &path, &git_dir)?;
     Ok(Prepared { path, git_dir })

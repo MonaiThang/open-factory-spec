@@ -311,14 +311,14 @@ owner's approval. Check for command name conflicts before installing.
 Let the owner handle any sign-in. Never ask for tokens in chat or copy
 credentials from another machine. Run the checks without sending a prompt.
 
-The runner calls live agents to [draft and revise enterprise plans](README.md#draft-an-enterprise-plan).
-Implementation and change review still use a simulated patch.
-Do not run `plan` or `revise --agent` during setup.
+The runner calls live agents to [plan](README.md#draft-an-enterprise-plan)
+and [implement](README.md#implement-an-approved-change) enterprise changes.
+Do not run `plan`, `revise --agent` or `implement` during setup.
 
 | Profile | Tool and command | Live runner support | Planned work |
 | --- | --- | --- | --- |
-| Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | First choice for plans and revisions | Implement ordinary changes and provide backup review. |
-| Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Drafts plans and revisions only if Codex could not start | Review other tools' changes and take over eligible coding tasks. |
+| Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | Plans, revises and implements ordinary changes | Provide backup review. |
+| Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Plans, revises and implements when Codex could not start | Review other tools' changes. |
 | Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | None yet | Search internal knowledge sources and summarise findings with links. |
 | Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | None yet | Handle only approved triggers and specialist skills from the private list. |
 | Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | None yet | Plan, implement and review personal experiments using free models only. |

@@ -1,13 +1,15 @@
-//! Only explicit planning and agent revision commands dispatch live workers.
+//! Explicit worker commands dispatch live agents. Recovery never replays them.
 
 mod change_review;
 mod checkout;
 mod failover;
+mod live;
 mod planning;
 mod private;
 mod settings;
 mod simulation;
 mod store;
+mod worker;
 mod worktree;
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -65,6 +67,8 @@ enum Command {
     Resume { run_id: Uuid },
     /// Prepare or verify a detached worktree for an approved workflow.
     Prepare { run_id: Uuid },
+    /// Request and stage a real patch for an approved workflow. May consume credits.
+    Implement { run_id: Uuid },
     /// Check a simulated patch without applying it or calling an agent.
     Simulate {
         run_id: Uuid,
@@ -129,6 +133,11 @@ fn run(command: Command) -> Result<()> {
                 tree.summary(&plan)
             )
         }
+        Command::Implement { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            live::implement(&settings, &mut store, &plan)?
+        }
         Command::Simulate { run_id, outcomes } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
@@ -187,6 +196,13 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     );
     let checkpoint = match plan.state.as_str() {
         "pending" | "revision_requested" => return review(settings, store, plan),
+        "approved" if store.has_live(plan.id)? => {
+            let (_, history) = worktree::live_checkout(settings, store, &plan)?;
+            history
+                .current
+                .map(|change| change.summary())
+                .unwrap_or_else(|| "Ready for implementation.".into())
+        }
         "approved" => match worktree::checkpoint(settings, store, &plan)? {
             worktree::Checkpoint::Paused(reason) => reason.to_owned(),
             worktree::Checkpoint::Historical(tree) => {

@@ -245,6 +245,10 @@ impl Store {
             .context("Cannot open simulation storage.")?;
         tx.execute_batch(include_str!("../schema.sql"))
             .context("Cannot initialise simulation storage.")?;
+        ensure!(
+            !super::live::exists(&tx, plan.id)?,
+            "Start a separate workflow for a rehearsal."
+        );
         let inserted = tx
             .execute(
                 "INSERT INTO simulation_dispatches (run_id, revision, attempts, attempts_sha256)

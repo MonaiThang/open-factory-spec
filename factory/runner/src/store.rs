@@ -16,6 +16,7 @@ use crate::settings::{Profile, Settings};
 use crate::worktree::{self, Prepared};
 
 mod change;
+pub mod live;
 mod revision;
 mod simulation;
 
@@ -55,7 +56,7 @@ pub struct Plan {
     digest: String,
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -124,7 +125,7 @@ impl Plan {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     profile: Profile,
 }
 
@@ -724,6 +725,7 @@ impl Store {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
         let (snapshot, workflow) = self.plan_snapshot()?;
         let agent_revisions = has_table(&snapshot, "revision_attempts")?;
+        let live = has_table(&snapshot, "live_changes")?;
         let fallback = if has_table(&snapshot, "planning_fallbacks")? {
             "(SELECT reason FROM planning_fallbacks f WHERE f.run_id=p.run_id)"
         } else {
@@ -798,6 +800,9 @@ impl Store {
                 }
                 if agent_revisions {
                     revision::append_status(&snapshot, self.profile, id, &mut summary)?;
+                }
+                if live {
+                    live::append_status(&snapshot, id, revision, &mut summary)?;
                 }
                 Ok(summary)
             })

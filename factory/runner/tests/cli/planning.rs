@@ -8,6 +8,9 @@ mod claude;
 #[path = "planning/revisions.rs"]
 mod revisions;
 
+#[path = "planning/live.rs"]
+mod live;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 
