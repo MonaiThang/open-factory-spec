@@ -53,6 +53,7 @@ case "$STUB_MODE" in
     *) printf 'private final plan: inspect and improve the widget\n' > "$out" ;;
 esac
 case "$STUB_MODE" in
+    check-env) test -z "${Git_Dir+x}${GIT_WORK_TREE+x}" || exit 4 ;;
     dirty) printf 'local edit' > local-edit ;;
     disappeared) /bin/mv "$0" "$0.moved" ;;
     profile) printf 'profile: experiment\n' > "$HOME/.config/open-factory/settings.yaml" ;;
@@ -149,6 +150,18 @@ fn assert_unsaved_attempt(fixture: &Fixture, status: &Output) {
         "{message}"
     );
     assert_eq!(fixture.status(Some(id)).stdout, status.stdout);
+}
+
+#[test]
+fn planner_does_not_inherit_case_variants_of_git_checkout_variables() {
+    let (mut fixture, repo) = registered_checkout();
+    planner(&mut fixture, &repo, "check-env");
+    fixture.env.insert("Git_Dir".into(), "other".into());
+    fixture
+        .env
+        .insert("GIT_WORK_TREE".into(), "elsewhere".into());
+    let result = plan(&fixture, &repo.path, &request(&fixture));
+    assert!(result.status.success(), "{}", text(&result.stderr));
 }
 
 #[test]

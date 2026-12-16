@@ -1,4 +1,3 @@
-use std::env;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
@@ -200,15 +199,7 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    for (key, _) in env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("GIT_")
-        {
-            command.env_remove(key);
-        }
-    }
+    crate::checkout::clear_git_environment(&mut command);
     command.env("GIT_TERMINAL_PROMPT", "0");
     #[cfg(unix)]
     {
@@ -276,7 +267,7 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{env, fs};
 
     #[test]
     fn discovers_conventional_checks_in_a_stable_order() {

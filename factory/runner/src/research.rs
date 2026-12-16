@@ -214,11 +214,7 @@ pub fn run(settings: &Settings, question: &Path, jira: Option<&str>) -> Result<S
     let mut output =
         tempfile::tempfile_in(dir.path()).context("Cannot prepare private research output.")?;
     let mut command = Command::new(&program);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(key);
-        }
-    }
+    crate::checkout::clear_git_environment(&mut command);
     command
         .args(["rovodev", "run", "--config-file"])
         .arg(&config_path)

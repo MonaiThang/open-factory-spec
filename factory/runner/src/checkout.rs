@@ -20,14 +20,23 @@ pub struct Target {
     pub base: String,
 }
 
-fn git_command(root: &Path) -> Command {
-    let mut command = Command::new("git");
-    // Do not inherit a parent Git process's choice of repository or worktree.
+// A parent Git process must not redirect any worker, check or Git command.
+// Environment variable names are case-insensitive on Windows.
+pub fn clear_git_environment(command: &mut Command) {
     for (key, _) in env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        if key
+            .as_encoded_bytes()
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"GIT_"))
+        {
             command.env_remove(key);
         }
     }
+}
+
+fn git_command(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    clear_git_environment(&mut command);
     command
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_LAZY_FETCH", "1")

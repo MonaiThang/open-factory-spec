@@ -25,11 +25,7 @@ pub fn command(program: &Path, state: &Path, checkout: &Path, prompt: &str) -> R
         .context("Cannot write private planner input.")?;
 
     let mut command = Command::new(program);
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(key);
-        }
-    }
+    crate::checkout::clear_git_environment(&mut command);
     command
         .current_dir(checkout)
         .env("PWD", checkout)
