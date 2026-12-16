@@ -650,9 +650,34 @@ fn experiment_reviews_retry_in_distinct_sessions_and_resume_the_same_review() {
 }
 
 #[cfg(unix)]
+fn stop_and_replay_incomplete_review(fixture: &Fixture, repo: &Repo, id: &str, reason: &str) {
+    let mut close = Terminal::open(fixture, "review-change", id);
+    let prompt = text(&close.output);
+    assert!(prompt.contains("Simulated change paused"), "{prompt}");
+    assert!(prompt.contains("leave the review paused"), "{prompt}");
+    close.send(b"stop\n");
+    assert!(close.wait().success());
+    assert_change_state(fixture, id, "change stopped");
+
+    let mut closed = Terminal::spawn(fixture, &["review-change", id]);
+    assert!(closed.wait().success(), "{}", text(&closed.output));
+    fixture.commit(&repo.path, "advance the source checkout");
+    for output in [text(&closed.output), historical_review(fixture, id)] {
+        assert!(output.contains("Simulated change stopped"), "{output}");
+        assert!(output.contains(reason), "{output}");
+        assert!(
+            output.contains("No independent review completed."),
+            "{output}"
+        );
+        assert!(!output.contains("paused"), "{output}");
+        assert!(!output.contains("stop > "), "{output}");
+    }
+}
+
+#[cfg(unix)]
 #[test]
 fn a_reviewer_failure_never_falls_back_to_the_implementer() {
-    let (fixture, _, id) = super::simulation::prepared_workflow();
+    let (fixture, repo, id) = super::simulation::prepared_workflow();
     assert!(fixture.cli(["simulate", &id]).status.success());
     let mut failed = Terminal::open_args(
         &fixture,
@@ -674,10 +699,7 @@ fn a_reviewer_failure_never_falls_back_to_the_implementer() {
     assert!(attempts.contains("claude-code"));
     assert!(!attempts.contains("codex"));
     assert!(decision.is_none());
-    let mut close = Terminal::open(&fixture, "review-change", &id);
-    close.send(b"stop\n");
-    assert!(close.wait().success());
-    assert_change_state(&fixture, &id, "change stopped");
+    stop_and_replay_incomplete_review(&fixture, &repo, &id, "claude-code unavailable");
 }
 
 #[cfg(unix)]
@@ -733,6 +755,7 @@ fn both_enterprise_contributors_are_excluded_after_a_real_revision_request() {
             "Clarify the acceptance checks".into()
         )
     );
+    stop_and_replay_incomplete_review(&fixture, &repo, &id, "No eligible reviewer");
 }
 
 #[cfg(unix)]

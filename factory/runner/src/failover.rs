@@ -244,14 +244,11 @@ impl Dispatch {
     }
 
     pub fn review_summary(&self) -> String {
+        // The same attempts remain visible after the owner stops a paused review.
         if self.0.is_empty() {
-            return "Review paused. No eligible reviewer.".to_owned();
+            return "No eligible reviewer.".to_owned();
         }
-        let mut lines = self.attempt_lines();
-        if self.reviewer().is_none() {
-            lines.push("Simulation paused. No review completed.".to_owned());
-        }
-        lines.join("\n")
+        self.attempt_lines().join("\n")
     }
 
     pub fn matches(&self, outcomes: &[Outcome]) -> bool {
@@ -352,6 +349,7 @@ mod tests {
         let paused = Dispatch::review(Profile::Enterprise, &contributors, &[]).unwrap();
         assert_eq!(paused.len(), 0);
         assert_eq!(paused.reviewer(), None);
+        assert_eq!(paused.review_summary(), "No eligible reviewer.");
         assert!(
             review
                 .validate_review(Profile::Enterprise, &contributors)
@@ -380,7 +378,7 @@ mod tests {
             Dispatch::review(Profile::Enterprise, &contributors, &[Outcome::Denied]).unwrap();
         assert_eq!(paused.len(), 1);
         assert!(paused.reviewer().is_none());
-        assert!(paused.review_summary().contains("paused"));
+        assert_eq!(paused.review_summary(), "claude-code denied");
         assert!(
             Dispatch::review(
                 Profile::Enterprise,
