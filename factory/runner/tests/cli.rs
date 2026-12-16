@@ -873,12 +873,27 @@ fn bitbucket_accepts_ssh_origins_only_at_the_checkout_root() {
     let mut repo = fixture.repo("work", "demo");
     repo.forge = "bitbucket".into();
     fixture.set_repositories(&[repo.config()], &[]);
+    fixture.git(
+        &repo.path,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "git@bitbucket.org:other/demo/.git",
+        ],
+    );
+    assert!(fixture.init_error().contains("origin differs"));
     for url in [
         "git@ssh.bitbucket.org:acme/demo.git",
         "ssh://git@bitbucket.org/acme/demo.git",
+        "git@bitbucket.org:acme/demo/.git",
     ] {
         fixture.git(&repo.path, &["remote", "set-url", "origin", url]);
         fixture.init();
+        assert_eq!(
+            fixture.git_output(&repo.path, &["remote", "get-url", "origin"]),
+            url
+        );
     }
     repo.path.push("src");
     fs::create_dir(&repo.path).unwrap();

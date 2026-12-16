@@ -321,9 +321,13 @@ fn origin(remote: &str) -> Result<String> {
         _ => bail!("Unrecognised Git host."),
     };
     let path = parsed.path().trim_matches('/');
-    let project = path.strip_suffix(".git").unwrap_or(path);
+    // Both repo.git and repo/.git refer to the registered repository.
+    let project = path
+        .strip_suffix("/.git")
+        .or_else(|| path.strip_suffix(".git"))
+        .unwrap_or(path);
     ensure!(
-        project.contains('/'),
+        project.contains('/') && project.split('/').all(|part| !part.is_empty()),
         "Missing owner or repository in origin."
     );
     Ok(format!("{forge}/{project}").to_lowercase())
@@ -425,6 +429,7 @@ mod tests {
             "git@github.com:Example/Project.git",
             "ssh://git@ssh.github.com:443/example/project",
             "https://github.com/example/project/",
+            "https://github.com/example/project/.git/",
         ] {
             assert_eq!(origin(url).unwrap(), "github/example/project");
         }
@@ -432,10 +437,16 @@ mod tests {
             origin("git@gitlab.com:eng/team/repo.git").unwrap(),
             "gitlab/eng/team/repo"
         );
+        assert_eq!(
+            origin("git@gitlab.com:eng/team/repo/.git").unwrap(),
+            "gitlab/eng/team/repo"
+        );
         for bad in [
             "file:///tmp/example",
             "https://github.com.invalid/a/b",
             "git@example.invalid:a/b",
+            "git@bitbucket.org:acme/.git",
+            "git@bitbucket.org:acme//.git",
         ] {
             assert!(origin(bad).is_err());
         }
