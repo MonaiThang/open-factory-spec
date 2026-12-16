@@ -63,6 +63,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         fallback: None,
         stage: Stage::Implementing,
         patch: before.patch.clone(),
+        evidence: Vec::new(),
     };
     let mut active = store.advance(plan, &tree, &before, &result)?;
     let state = settings.state.join(settings.profile.name());

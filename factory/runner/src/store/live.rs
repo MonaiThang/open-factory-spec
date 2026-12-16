@@ -32,6 +32,8 @@ impl Tool {
 pub enum Stage {
     Implementing,
     Implemented,
+    Verifying(Vec<crate::checks::Check>),
+    Verified,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,24 +43,41 @@ pub struct Change {
     pub fallback: Option<Outcome>,
     pub stage: Stage,
     pub patch: String,
+    #[serde(default)]
+    pub evidence: Vec<crate::checks::Evidence>,
 }
 
 impl Change {
+    pub fn passed(&self) -> bool {
+        !self.evidence.is_empty() && self.evidence.iter().all(crate::checks::Evidence::passed)
+    }
+
     pub fn summary(&self) -> String {
         let state = match self.stage {
             Stage::Implementing => {
                 "started, no result saved. Inspect the worktree before continuing."
             }
             Stage::Implemented => "staged, awaiting verification",
+            Stage::Verifying(_) => "verification started, no result saved",
+            Stage::Verified if self.passed() => "verification passed",
+            Stage::Verified => "verification failed",
         };
         let fallback = self
             .fallback
             .map(|reason| format!("codex {} -> ", reason.name()))
             .unwrap_or_default();
-        format!(
+        let mut summary = format!(
             "live implementation  {fallback}{}  {state}",
             self.tool.name()
-        )
+        );
+        for (index, result) in self.evidence.iter().enumerate() {
+            let outcome = result
+                .exit
+                .map(|code| format!("exit {code}"))
+                .unwrap_or_else(|| "no exit code".into());
+            summary.push_str(&format!("  check {} {outcome}", index + 1));
+        }
+        summary
     }
 }
 

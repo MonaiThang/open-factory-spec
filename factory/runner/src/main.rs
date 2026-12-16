@@ -2,6 +2,7 @@
 
 mod change_review;
 mod checkout;
+mod checks;
 mod failover;
 mod live;
 mod planning;
@@ -9,6 +10,7 @@ mod private;
 mod settings;
 mod simulation;
 mod store;
+mod verification;
 mod worker;
 mod worktree;
 
@@ -69,6 +71,13 @@ enum Command {
     Prepare { run_id: Uuid },
     /// Request and stage a real patch for an approved workflow. May consume credits.
     Implement { run_id: Uuid },
+    /// Review and run the required repository checks on a copy of the staged files.
+    Verify {
+        run_id: Uuid,
+        /// Private YAML list of required check names and argument arrays.
+        #[arg(long)]
+        checks: Option<PathBuf>,
+    },
     /// Check a simulated patch without applying it or calling an agent.
     Simulate {
         run_id: Uuid,
@@ -132,6 +141,11 @@ fn run(command: Command) -> Result<()> {
                 plan.revision,
                 tree.summary(&plan)
             )
+        }
+        Command::Verify { run_id, checks } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            verification::run(&settings, &mut store, &plan, checks.as_deref())?
         }
         Command::Implement { run_id } => {
             let mut store = Store::open(&settings, false)?;

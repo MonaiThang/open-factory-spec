@@ -163,6 +163,18 @@ fn worktree_command(root: &Path) -> Result<Command> {
     Ok(command)
 }
 
+// Export the linked index afresh for each check. Build output and edits by
+// one command must not influence later commands or dirty the reviewed tree.
+pub fn export_index(path: &Path, destination: &Path) -> Result<()> {
+    let prefix = destination.to_str().context("Check path must be UTF-8.")?;
+    run_git(
+        worktree_command(path)?.args(["checkout-index", "--all", &format!("--prefix={prefix}/")]),
+        Duration::from_secs(300),
+    )
+    .context("Cannot export the staged files for verification.")?;
+    Ok(())
+}
+
 pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Result<()> {
     let destination = path.to_str().context("Worktree path must be UTF-8.")?;
     // Pass the locked file as empty stdin so Git retains a handle if the

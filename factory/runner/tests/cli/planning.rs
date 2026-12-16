@@ -11,6 +11,9 @@ mod revisions;
 #[path = "planning/live.rs"]
 mod live;
 
+#[path = "planning/verification.rs"]
+mod verification;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 

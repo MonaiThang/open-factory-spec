@@ -267,6 +267,37 @@ If a tool stops unexpectedly, inspect the retained checkout before starting
 a new run. Use `status` for a summary and `resume` to compare the worktree
 with saved evidence. Never mix live changes and rehearsals on one run.
 
+## Verify the staged change
+
+Run `factory verify RUN-ID` in a private terminal. Inspect the entire
+diff and the proposed commands before typing `run`. Confirm that the list
+covers the plan's acceptance criteria. Check the scripts, build files and
+dependencies first. The commands can execute arbitrary project code under
+your account with its normal file, credential and network access.
+
+The runner discovers common root-level Cargo, Gradle, Maven, npm, Make,
+Go and pytest checks. For other layouts, or if the list is incomplete,
+press Enter to cancel. Supply the complete list in a private UTF-8 file
+using the same permissions as a plan. Each argument is a separate value.
+Keep secrets out of the arguments. For example, a Unix project might use
+
+```yaml
+- kind: build
+  argv: ['./gradlew', 'assemble']
+- kind: test
+  argv: ['./gradlew', 'test']
+- kind: lint
+  argv: ['./gradlew', 'check']
+```
+
+Use `factory verify RUN-ID --checks "CHECKS-FILE"`. Each check runs in a
+fresh export of the staged files without Git metadata or earlier build
+outputs. Use self-contained commands. Checks needing a Git checkout,
+submodules or locally installed project dependencies may fail. SQLite
+stores the approved arguments, outcomes and exit codes privately. A
+failure, missing executable or five-minute timeout blocks final approval.
+After interruption, inspect `status`. The runner never replays commands.
+
 ## Simulate a change
 
 Both profiles support simulation. Keep the same profile and run ID you

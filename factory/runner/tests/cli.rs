@@ -1235,13 +1235,17 @@ impl Terminal {
     // Drain terminal output even when a completed review exits without a
     // prompt. A full pseudo-terminal buffer would block the writer.
     fn read_until(&mut self, prompt: bool) {
+        self.read_until_suffix(if prompt { Some(b"stop > ") } else { None });
+    }
+
+    fn read_until_suffix(&mut self, suffix: Option<&[u8]>) {
         use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
         use std::io::Read;
         use std::os::fd::AsFd;
         use std::time::{Duration, Instant};
 
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !prompt || !self.output.ends_with(b"stop > ") {
+        while suffix.is_none_or(|suffix| !self.output.ends_with(suffix)) {
             let mut descriptors = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
@@ -1251,7 +1255,8 @@ impl Terminal {
             );
             // A parallel child can inherit the slave before we duplicate it.
             // Once our child exits, drain queued bytes without waiting for EOF.
-            let exited = !prompt && self.child.try_wait().expect("check review exit").is_some();
+            let exited =
+                suffix.is_none() && self.child.try_wait().expect("check review exit").is_some();
             let timeout = if exited {
                 PollTimeout::ZERO
             } else {
@@ -1267,8 +1272,8 @@ impl Terminal {
             let mut buffer = [0; 8192];
             let count = match self.master.read(&mut buffer) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(0) if !prompt => break,
-                Err(e) if !prompt && e.raw_os_error() == Some(nix::libc::EIO) => break,
+                Ok(0) if suffix.is_none() => break,
+                Err(e) if suffix.is_none() && e.raw_os_error() == Some(nix::libc::EIO) => break,
                 result => result.expect("read terminal"),
             };
             assert!(

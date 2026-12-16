@@ -313,7 +313,8 @@ credentials from another machine. Run the checks without sending a prompt.
 
 The runner calls live agents to [plan](README.md#draft-an-enterprise-plan)
 and [implement](README.md#implement-an-approved-change) enterprise changes.
-Do not run `plan`, `revise --agent` or `implement` during setup.
+Do not run `plan`, `revise --agent`, `implement` or the repository
+[`verify` checks](README.md#verify-the-staged-change) during setup.
 
 | Profile | Tool and command | Live runner support | Planned work |
 | --- | --- | --- | --- |
