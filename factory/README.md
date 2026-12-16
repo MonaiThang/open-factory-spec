@@ -10,6 +10,12 @@ decisions in SQLite. You can supply a plan yourself,
 consume credits. Experiments require verified free models. Live changes
 remain local and separate from simulations.
 
+Examples use `factory` for the [standalone executable](#build-a-standalone-executable).
+Without a PATH installation, substitute its absolute path on Unix or
+[`& $factory` in PowerShell](SETUP.md#run-the-command-on-windows).
+From this repository root you can also substitute
+`cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml --`.
+
 ## Review a plan locally
 
 From the factory repository root, initialise the selected profile. Repeat
@@ -183,8 +189,9 @@ factory review-change RUN-ID --agent
 Only OpenCode receives experiment tasks. The runner selects from your
 private `freeModels` list and checks current pricing before each inference.
 Each role starts a fresh signed-out session. The reviewer can use the same
-free model in a new session. The runner records successful model IDs in
-the experiment database. Enterprise tools, research and specialist
+free model in a new session. The experiment database records each model
+before checking availability and stores its outcome. An incomplete entry
+blocks replay. Enterprise tools, research and specialist
 selections are unavailable.
 
 An unavailable model at preflight or an HTTP 429 on the first inference
@@ -382,8 +389,11 @@ Keep secrets out of the arguments. For example, a Unix project might use
   argv: ['./gradlew', 'check']
 ```
 
-Use `factory verify RUN-ID --checks "CHECKS-FILE"`. Each check runs in a
-fresh export of the staged files without Git metadata or earlier build
+Use `factory verify RUN-ID --checks "CHECKS-FILE"`. On Windows, replace
+Unix commands such as `./gradlew` with the project's approved Windows
+commands. The runner captures a Git tree and checks its complete diff
+against the saved patch. Each check runs in a fresh export of that same
+tree without Git metadata or earlier build
 outputs. Use self-contained commands. Checks needing a Git checkout,
 submodules or locally installed project dependencies may fail. SQLite
 stores the approved arguments, outcomes and exit codes privately. A
@@ -436,7 +446,8 @@ factory handoff RUN-ID
 
 The target must be a local branch at the approved base. Type `commit`
 to create a single local commit on a new `issue/` branch. The runner uses
-the exact reviewed index and bypasses hooks. It does not move either
+the captured Git tree after matching its diff to the reviewed patch.
+It bypasses hooks and does not move either
 checkout. Use this only when repository policy permits that workflow.
 The draft PR and check summary stay in private SQLite storage. No remote
 branch or pull request is created. Publication needs separate approval.

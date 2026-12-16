@@ -309,7 +309,10 @@ machine before running it. Substitute that path for the command name in
 every example, including sign-ins. For example, use `"$grokPath" inspect`
 on Unix or `& $grokPath inspect` in PowerShell with the verified path.
 If no path is set, use `command -v grok` or `Get-Command grok`, replacing
-`grok` with the relevant command.
+`grok` with the relevant command. This applies to `executables.acli`,
+`executables.grok` and `executables.opencode` too. On native Windows,
+check the actual `.exe` path for each selected tool. PowerShell aliases
+and script wrappers can resolve differently from the runner.
 
 For missing tools, use the vendor's installation instructions with the
 owner's approval. Check for command name conflicts before installing.
@@ -452,6 +455,9 @@ Skip this step if no enterprise skills are requested or listed. A copy under
 
 For an unconfirmed or unverifiable skill, preserve the existing settings,
 count the skill as unavailable and continue setting up the other tools.
+For live specialist work, approve only self-contained instructions. The
+runner passes the verified `SKILL.md` body to Grok. It disables tool calls
+and does not supply other files or run scripts from the skill folder.
 
 Grok needs [ACP support](https://docs.grok.com/build/cli/headless-scripting#acp).
 Use `executables.grok` for a verified override. The runner stops unless
@@ -488,15 +494,13 @@ If a check fails, leave experiments disabled.
 opencode --version
 opencode serve --help
 opencode run --help
-opencode auth list
-opencode models
 ```
 
 Require `serve --stdio` with an explicit host and port, and `run` with
 `--server`, `--model` and JSON output. Do not start a server during setup.
-Check the account list for unexpected connections. If you find any work
-accounts, stop and switch to a separate personal environment. In the
-model list, find an available `opencode/<model-id>` listed as free in the
+Do not run `opencode models` or `opencode auth list` for this check.
+The CLI can start a persistent server. The runner checks the isolated
+model list when a live stage starts. Find an `opencode/<model-id>` listed as free in the
 [pricing table](https://opencode.ai/docs/console/models/#pricing).
 Check the exact ID in the [public catalogue](https://opencode.ai/inference/v1/models).
 Replace `MODEL-ID` below with the part after `opencode/`. Prices can change.
@@ -507,7 +511,7 @@ is missing, open the catalogue in a browser and inspect the same fields.
 ```sh
 model='MODEL-ID'
 curl -q -fsSL https://opencode.ai/inference/v1/models |
-	jq -e --arg id "$model" '.data[] | select(.id == $id) | {id, type, capabilities, cost}'
+	jq -e --arg id "$model" '.data[] | select(.id == $id) | {id, name, owned_by, type, recommended_api, api, capabilities, cost}'
 ```
 
 In PowerShell, inspect the entry with its nested prices.
@@ -518,8 +522,9 @@ $catalogue = Invoke-RestMethod -Uri 'https://opencode.ai/inference/v1/models' -E
 $catalogue.data | Where-Object { $_.id -ceq $model } | ConvertTo-Json -Depth 20
 ```
 
-Require one matching OpenCode entry using the Chat Completions endpoint
-with `type` set to `chat` and
+Require one matching entry with `owned_by` set to `opencode`,
+`recommended_api` set to `chat-completions`, the Chat Completions base URL
+`https://opencode.ai/inference/openai/v1`, `type` set to `chat` and
 `capabilities.tools.supported` set to `true`. Check that
 `cost.text.input.price`, `cost.text.output.price` and every applicable
 cache or other usage charge are zero. A free label alone is insufficient.
@@ -699,6 +704,22 @@ has no runs. The Rust runner reads the existing SQLite format. Repeating
 Keep all state files outside Git and migration bundles.
 These checks make no agent calls. Leave [plan review](README.md#review-a-plan-locally)
 to the owner.
+
+### Run the command on Windows
+
+From the factory repository root, build the standalone executable in
+PowerShell. Keep its absolute path for use in the same terminal.
+
+```powershell
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml
+if ($LASTEXITCODE -ne 0) { throw 'Factory build failed' }
+$factory = (Resolve-Path -LiteralPath '.\factory\runner\target\release\factory.exe').Path
+& $factory status
+```
+
+Use `& $factory` in place of `factory` in the guide. If you set
+`CARGO_TARGET_DIR`, use its release directory instead. For WSL, follow
+the Linux instructions below.
 
 ### Make the command available across checkouts on macOS and Linux
 
