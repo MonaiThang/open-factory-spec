@@ -1,7 +1,7 @@
 use regex::Regex;
 use serde_json::Value;
 
-use super::{assert_contains, factory, foreman, object, read, text};
+use super::{assert_contains, factory, foreman, instructions, object, read, text};
 
 #[test]
 fn stage_workers_and_prompts() {
@@ -95,6 +95,27 @@ fn specialist_selection_is_confirmed_before_automation() {
             "private details in {stage}.{field}"
         );
     }
+}
+
+#[test]
+fn grok_skill_eligibility_is_rechecked_before_each_automation_attempt() {
+    let factory = factory();
+    let blueprint = &factory["blueprint"];
+    let intake = &blueprint["stages"]["intake"]["prompt"]["file"];
+    assert_contains(
+        &instructions(text(intake)),
+        &[
+            "`grok inspect --json` in the isolated checkout",
+            "exactly one enabled match for the approved name",
+            "`userInvocable` set to `true`",
+            "`collidesWith` absent or empty",
+            "`source.type` and `source.path` must match the approved entry exactly",
+        ],
+    );
+    assert_contains(
+        &foreman(blueprint),
+        &["Before each automation attempt, repeat the intake checks for the trigger or skill"],
+    );
 }
 
 // Warp evaluates conditions in order. An earlier match can bypass a gate

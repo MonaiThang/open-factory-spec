@@ -470,10 +470,10 @@ PowerShell. Replace the example with the actual path. Run
 `git -C "$checkout" rev-parse --show-toplevel`. Verify the forge, owner,
 and repository name against the local `origin`. Keep remote URLs private.
 Preserve the current branch and all uncommitted files. In each verified
-enterprise checkout, run `grok inspect --json` again and repeat the
-[name and source check](#restore-approved-enterprise-skills). If a project
-skill conflicts with or replaces the approved source, keep the task
-unavailable there and leave the private entry unchanged.
+enterprise checkout, run `grok inspect --json` again and repeat all
+[skill eligibility checks](#restore-approved-enterprise-skills). A project
+skill can conflict with or replace the approved source. If any check fails,
+keep that skill unavailable there and leave the private entry unchanged.
 
 Back up any existing repository list privately. Merge approved entries in
 `$config/repositories.yaml` by forge, owner, and name. Check with the owner

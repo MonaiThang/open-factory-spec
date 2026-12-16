@@ -5,8 +5,10 @@ description: Handle an approved trigger or explicitly requested specialist skill
 
 Use only the trigger or skill confirmed with this plan revision. For a
 trigger, check the source, event reference and approved event details.
-For a skill, check its exact name and source. Stop if anything is missing
-or differs from the approved selection. Never substitute another workflow.
+Immediately before invoking a skill, repeat the [Grok inspection from
+intake](../../stages/intake.md) against the approved name and source.
+Stop if anything is missing, differs from the approved selection or cannot
+be verified. Never substitute another workflow.
 
 Confine changes to the approved worktree and scope. Preserve unrelated
 work, changelogs and generated files. Never register a new trigger, start

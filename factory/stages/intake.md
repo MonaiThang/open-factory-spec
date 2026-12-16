@@ -12,13 +12,11 @@
    in the shared scope without private identifiers.
    - For an approved trigger, verify its source. Record the source, event
      reference and approved event details.
-   - For an explicitly requested skill, require one entry with that exact name in
-     `specialistSkills.enterprise.grok-build` in private `settings.yaml`.
-     Compare its `source.type` and `source.path` with `grok inspect --json`
-     in the target checkout. Stop for an unlisted, disabled or ambiguous
-     skill, a name-only entry or a missing or different source. Follow the
+   - For an explicitly requested skill, require a single entry with that exact
+     name in `specialistSkills.enterprise.grok-build` in private `settings.yaml`.
+     Reject name-only entries. Follow the
      [setup guide](../SETUP.md#restore-approved-enterprise-skills) to confirm
-     a source with the owner. Record the verified name and source privately.
+     a new or changed source with the owner.
 4. Mark research as requested only for an explicit internal search question.
    Limit the researcher's input to the approved question.
    For a research-only request, skip checkout preparation and return the
@@ -28,7 +26,13 @@
    require an approved checkout, pin the base revision and prepare an
    isolated worktree at that commit. Preserve the owner's branch and
    uncommitted work.
-6. For changes, keep the isolated checkout and pinned base revision in the
+6. For a requested skill, run `grok inspect --json` in the isolated checkout.
+   In `skills`, require exactly one enabled match for the approved name,
+   with `userInvocable` set to `true` and `collidesWith` absent or empty.
+   Both `source.type` and `source.path` must match the approved entry exactly.
+   Stop if either field is missing or any check fails or cannot be verified.
+   Record the verified name and source privately.
+7. For changes, keep the isolated checkout and pinned base revision in the
    run context. Give the planner read-only access to that same checkout
    and supply the same base revision on every attempt, including after
    research or a revision request at either gate.
