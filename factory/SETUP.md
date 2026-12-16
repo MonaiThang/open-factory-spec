@@ -503,7 +503,9 @@ For each supplied path, set `checkout='/home/example/work/example-service'`
 in a Unix shell or `$checkout = 'C:/Users/example/work/example-service'` in
 PowerShell. Replace the example with the actual path. Run
 `git -C "$checkout" rev-parse --show-toplevel`. Verify the forge, owner,
-and repository name against the local `origin`. Keep remote URLs private.
+and repository name against the local `origin`. For both `demo.git` and
+`demo/.git`, register the name as `demo`. Preserve any nested groups in
+`owner`. Keep remote URLs private and leave Git remotes unchanged.
 Preserve the current branch and all uncommitted files. In each verified
 enterprise checkout, run `grok inspect --json` again and repeat all
 [skill eligibility checks](#restore-approved-enterprise-skills). A project
@@ -637,6 +639,28 @@ has no runs. The Rust runner reads the existing SQLite format. Repeating
 Keep all state files outside Git and migration bundles.
 These checks make no agent calls. Leave [plan review](README.md#review-a-plan-locally)
 to the owner.
+
+### Make the command available across checkouts on macOS and Linux
+
+For a per-user installation, check `command -v factory` and confirm that
+`$HOME/.local/bin` is on the owner's `PATH`. If another command or file
+already uses that name, confirm which installation to keep before replacing
+anything. From the factory repository root, for a fresh installation run
+
+```sh
+cargo build --locked --release --manifest-path factory/runner/Cargo.toml
+mkdir -p "$HOME/.local/bin"
+install -m 700 factory/runner/target/release/factory "$HOME/.local/bin/factory"
+cmp factory/runner/target/release/factory "$HOME/.local/bin/factory"
+```
+
+In a fresh terminal, check `command -v factory` and run `factory status`
+from a registered checkout. The command uses the same private registry
+and database from every directory. Register each new repository in step 5
+and run `factory init` again. After a runner or bundled workflow update,
+rebuild and reinstall the executable.
+
+### Report the setup
 
 Report the branch, upstream counts, identity match, test result and final
 default profile. For each requested profile, report whether `init`, `status`
