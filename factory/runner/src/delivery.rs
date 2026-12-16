@@ -155,7 +155,13 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
     }
     proposal.validate(path, plan)?;
     let identities = identity(path)?;
-    let index = git(path, &["write-tree"])?;
+    let snapshot = checkout::patch::ApprovedTree::capture(
+        path,
+        &settings.state.join(settings.profile.name()),
+        &plan.target.base,
+        &change.patch,
+    )?;
+    let index = snapshot.id();
     {
         let mut output = io::stdout().lock();
         writeln!(
@@ -184,7 +190,7 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
     );
     let commit = match pending {
         Some(draft) => draft.commit,
-        None => checkout::create_commit(path, &index, &plan.target.base, &proposal.title)?,
+        None => checkout::create_commit(path, index, &plan.target.base, &proposal.title)?,
     };
     ensure!(
         git(path, &["show", "-s", "--format=%T %P", &commit])?

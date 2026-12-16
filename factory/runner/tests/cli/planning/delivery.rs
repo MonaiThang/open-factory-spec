@@ -168,6 +168,26 @@ fn delivery_creates_one_local_commit_and_a_private_persistent_draft() {
 }
 
 #[test]
+fn delivery_rejects_a_different_tree_captured_while_the_live_index_changes() {
+    let (mut fixture, repo, id) = super::independent::approved_change();
+    let (file, _) = prepare_proposal(&fixture, &repo);
+    super::verification::swap_index_during(&mut fixture, &repo, &id, "write-tree");
+    let mut terminal = Terminal::spawn(
+        &fixture,
+        &["deliver", &id, "--proposal", file.to_str().unwrap()],
+    );
+    terminal.send(b"commit\n");
+    let status = terminal.wait();
+    assert!(fixture.home.join("index-was-swapped").exists());
+    assert!(
+        !ref_exists(&fixture, &repo),
+        "Created a branch with different staged content"
+    );
+    assert!(!status.success(), "{}", text(&terminal.output));
+    refused(&fixture, &["handoff", &id]);
+}
+
+#[test]
 fn retry_after_a_branch_lock_reuses_the_approved_commit() {
     let (fixture, repo, id) = super::independent::approved_change();
     let (file, _) = prepare_proposal(&fixture, &repo);
