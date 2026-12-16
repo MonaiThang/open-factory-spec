@@ -234,3 +234,40 @@ fn invalid_check_lists_never_run_a_command() {
     }
     assert_checkout(&fixture, &repo, &id);
 }
+
+#[test]
+fn discovers_check_from_the_implemented_checkout_for_owner_approval() {
+    let (mut fixture, repo) = registered_checkout();
+    fs::write(
+        repo.path.join("Makefile"),
+        "test:\n\t@test -f implementation.txt\n\t@printf 'discovered\\n' >> \"$$HOME/discovered-calls\"\n\t@printf 'private check stdout\\n'\n",
+    ).unwrap();
+    fixture.git(&repo.path, &["add", "Makefile"]);
+    fixture.commit(&repo.path, "add check fixture");
+    super::live::codex(&mut fixture, &repo, "success");
+    let id = fixture.start_workflow_with_plan(&repo, PLAN);
+    let mut review = Terminal::review(&fixture, &id);
+    review.send(b"approve\n");
+    assert!(review.wait().success());
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let implemented = fixture.cli(["implement", &id]);
+    assert!(
+        implemented.status.success(),
+        "{}",
+        text(&implemented.stderr)
+    );
+
+    let mut terminal = Terminal::spawn(&fixture, &["verify", &id]);
+    terminal.read_until_suffix(Some(b"> "));
+    assert!(text(&terminal.output).contains("[\"make\", \"test\"]"));
+    assert!(!fixture.home.join("discovered-calls").exists());
+    terminal.send(b"run\n");
+    assert!(terminal.wait().success(), "{}", text(&terminal.output));
+    assert_no_check_output(&terminal.output);
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("discovered-calls")).unwrap(),
+        "discovered\n"
+    );
+    assert_checkout(&fixture, &repo, &id);
+}

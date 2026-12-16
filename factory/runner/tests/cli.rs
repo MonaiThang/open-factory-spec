@@ -1244,7 +1244,9 @@ impl Terminal {
         use std::os::fd::AsFd;
         use std::time::{Duration, Instant};
 
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // A verification gate rechecks Git registration and staged files
+        // several times. Allow concurrent CLI tests to finish those reads.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while suffix.is_none_or(|suffix| !self.output.ends_with(suffix)) {
             let mut descriptors = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1294,7 +1296,7 @@ impl Terminal {
         use wait_timeout::ChildExt;
         self.read_until(false);
         self.child
-            .wait_timeout(std::time::Duration::from_secs(5))
+            .wait_timeout(std::time::Duration::from_secs(30))
             .unwrap()
             .expect("review timed out")
     }

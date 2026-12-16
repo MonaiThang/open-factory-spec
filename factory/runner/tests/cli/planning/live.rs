@@ -7,7 +7,7 @@ new file mode 100644\n\
 @@ -0,0 +1 @@\n\
 +private implementation content\n";
 
-fn codex(fixture: &mut Fixture, repo: &Repo, mode: &str) {
+pub(super) fn codex(fixture: &mut Fixture, repo: &Repo, mode: &str) {
     planner(fixture, repo, mode);
     fixture.write_private(&fixture.home.join("patch"), PATCH);
     let executable = fixture.home.join("planner-stub");
