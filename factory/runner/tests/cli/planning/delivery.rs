@@ -200,10 +200,15 @@ fn retry_after_a_branch_lock_reuses_the_approved_commit() {
     let mut pending = Terminal::spawn(&fixture, &["handoff", &id]);
     assert!(pending.wait().success());
     fs::remove_file(lock).unwrap();
-    let mut retry = Terminal::spawn(
-        &fixture,
-        &["deliver", &id, "--proposal", file.to_str().unwrap()],
+    fixture.git(
+        &repo.path,
+        &["config", "user.email", "different@example.invalid"],
     );
+    let mut retry = open_delivery(&fixture, &id, &file);
+    let prompt = text(&retry.output);
+    assert!(prompt.contains("Author \"Factory Test <factory@example.invalid>\""));
+    assert!(prompt.contains("Committer \"Factory Test <factory@example.invalid>\""));
+    assert!(!prompt.contains("different@example.invalid"));
     retry.send(b"commit\n");
     assert!(retry.wait().success(), "{}", text(&retry.output));
     let commit = fixture.git_output(&repo.path, &["rev-parse", BRANCH]);

@@ -125,6 +125,22 @@ fn identity(path: &Path) -> Result<(String, String)> {
     Ok((read("GIT_AUTHOR_IDENT")?, read("GIT_COMMITTER_IDENT")?))
 }
 
+fn commit_identity(path: &Path, commit: &str) -> Result<(String, String)> {
+    let names = git(
+        path,
+        &[
+            "show",
+            "-s",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=%an <%ae>%x00%cn <%ce>",
+            commit,
+        ],
+    )?;
+    let (author, committer) = names.split_once('\0').context("Missing commit identity.")?;
+    Ok((author.to_owned(), committer.to_owned()))
+}
+
 pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path) -> Result<String> {
     private_terminal()?;
     let (tree, before) = worktree::live_checkout(settings, store, plan)?;
@@ -154,7 +170,12 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
         }
     }
     proposal.validate(path, plan)?;
-    let identities = identity(path)?;
+    // Retrying a locked branch uses the existing commit, even if the owner
+    // has since selected a different identity for new commits.
+    let identities = match &pending {
+        Some(draft) => commit_identity(path, &draft.commit)?,
+        None => identity(path)?,
+    };
     let snapshot = checkout::patch::ApprovedTree::capture(
         path,
         &settings.state.join(settings.profile.name()),
@@ -185,13 +206,18 @@ pub fn deliver(settings: &Settings, store: &mut Store, plan: &Plan, file: &Path)
     live::unchanged(settings, store, plan, &tree, &before)?;
     proposal.validate(path, plan)?;
     ensure!(
-        identity(path)? == identities && git(path, &["write-tree"])? == index,
+        (pending.is_some() || identity(path)? == identities)
+            && git(path, &["write-tree"])? == index,
         "Git identity or staged files changed."
     );
     let commit = match pending {
         Some(draft) => draft.commit,
         None => checkout::create_commit(path, index, &plan.target.base, &proposal.title)?,
     };
+    ensure!(
+        commit_identity(path, &commit)? == identities,
+        "The commit author or committer differs from the approved identity."
+    );
     ensure!(
         git(path, &["show", "-s", "--format=%T %P", &commit])?
             == format!("{} {}", index, plan.target.base),
