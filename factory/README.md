@@ -295,6 +295,9 @@ manually initialised submodules and redirected directories, even when
 The runner requests a full linked checkout even when the source uses
 sparse checkout. Allow disk space for all tracked files. It overrides
 `core.ignoreStat` for its Git commands and leaves your Git settings intact.
+The runner also checks tracked contents against a temporary index without
+cached timestamps. This catches same-size edits that Git can miss and
+can take longer on large repositories.
 If the linked index already has `assume-unchanged` or `skip-worktree`
 entries, the runner blocks readiness because Git can hide edits. Inspect
 the flags privately with `git ls-files -v` in the linked worktree.

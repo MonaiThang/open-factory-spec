@@ -162,17 +162,24 @@ fn filter_overrides(names: impl BufRead) -> Result<BTreeSet<String>> {
 
 // Checkout and status can invoke external content filters. Override only
 // the configured driver keys for this command, leaving Git settings intact.
-fn worktree_command(root: &Path) -> Result<Command> {
-    let overrides = run_git_with_reader(
+fn worktree_overrides(root: &Path) -> Result<BTreeSet<String>> {
+    run_git_with_reader(
         git_command(root).args(["config", "--null", "--name-only", "--list"]),
         Duration::from_secs(15),
         |stdout| filter_overrides(BufReader::new(stdout)),
-    )?;
+    )
+}
+
+fn command_with_overrides(root: &Path, overrides: &BTreeSet<String>) -> Command {
     let mut command = git_command(root);
     for setting in overrides {
         command.arg("-c").arg(setting);
     }
-    Ok(command)
+    command
+}
+
+fn worktree_command(root: &Path) -> Result<Command> {
+    Ok(command_with_overrides(root, &worktree_overrides(root)?))
 }
 
 pub fn create_commit(path: &Path, tree: &str, base: &str, title: &str) -> Result<String> {
@@ -303,7 +310,7 @@ fn submodule_is_empty(root: &Path, name: &[u8]) -> Result<bool> {
     Ok(contents.next().is_none())
 }
 
-fn check_index_entry(root: &Path, entry: &[u8]) -> Result<()> {
+fn check_index_entry<'a>(root: &Path, entry: &'a [u8]) -> Result<&'a [u8]> {
     // Disabling core.ignoreStat does not clear existing index flags.
     let record = entry
         .strip_prefix(b"H ")
@@ -323,15 +330,19 @@ fn check_index_entry(root: &Path, entry: &[u8]) -> Result<()> {
             "The worktree has local changes. Inspect submodule directories before continuing."
         );
     }
-    Ok(())
+    Ok(record)
 }
 
-fn check_index(root: &Path, entries: impl BufRead) -> Result<()> {
-    read_git_records(entries, |entry| check_index_entry(root, entry))
+fn copy_index_entries(root: &Path, entries: impl BufRead, output: &mut impl Write) -> Result<()> {
+    read_git_records(entries, |entry| {
+        output.write_all(check_index_entry(root, entry)?)?;
+        output.write_all(b"\0")?;
+        Ok(())
+    })
 }
 
-fn status_command(path: &Path) -> Result<Command> {
-    let mut command = worktree_command(path)?;
+fn status_command(path: &Path, overrides: &BTreeSet<String>) -> Command {
+    let mut command = command_with_overrides(path, overrides);
     #[cfg(unix)]
     command.args(["-c", "core.fileMode=true"]);
     command.args([
@@ -349,21 +360,81 @@ fn status_command(path: &Path) -> Result<Command> {
         "--untracked-files=normal",
         "--ignored",
     ]);
-    Ok(command)
+    command
+}
+
+#[derive(Clone, Copy)]
+enum AllowedStatus {
+    Clean,
+    Staged,
+}
+
+fn validate_status(status: &str, allowed: AllowedStatus) -> Result<()> {
+    match allowed {
+        AllowedStatus::Clean => ensure!(
+            status.is_empty(),
+            "The worktree has local changes. Inspect it before continuing."
+        ),
+        AllowedStatus::Staged => ensure!(
+            status
+                .split_terminator('\0')
+                .all(|entry| matches!(entry.as_bytes(), [b'A' | b'D' | b'M', b' ', ..])),
+            "The worktree has unstaged, untracked, ignored or unsupported changes."
+        ),
+    }
+    Ok(())
+}
+
+fn check_worktree_status(path: &Path, allowed: AllowedStatus) -> Result<()> {
+    use std::io::{BufWriter, Seek};
+
+    let overrides = worktree_overrides(path)?;
+    let timeout = Duration::from_secs(60);
+    let original = run_git(&mut status_command(path, &overrides), timeout)?;
+    // The original index can contain intent-to-add or conflict entries that a
+    // reconstructed index would not preserve.
+    validate_status(&original, allowed)?;
+
+    // Git's cached size and timestamps can miss a same-size edit within
+    // one second. Rebuild just the modes, object IDs and raw paths so Git
+    // checks file contents without refreshing the owner's index.
+    let scratch = tempfile::tempdir().context("Cannot prepare a private index check.")?;
+    let output = tempfile::tempfile_in(scratch.path())?;
+    let root = path.to_owned();
+    let mut entries = run_git_with_reader(
+        git_command(path).args(["ls-files", "--cached", "--stage", "-v", "-z"]),
+        timeout,
+        move |stdout| {
+            let mut writer = BufWriter::new(output);
+            copy_index_entries(&root, BufReader::new(stdout), &mut writer)?;
+            Ok(writer.into_inner()?)
+        },
+    )?;
+    entries.rewind()?;
+    let fresh = scratch.path().join("index");
+    run_git(
+        command_with_overrides(path, &overrides)
+            .env("GIT_INDEX_FILE", &fresh)
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "core.sparseCheckout=false",
+                "update-index",
+                "-z",
+                "--index-info",
+            ])
+            .stdin(entries),
+        timeout,
+    )?;
+    let mut status = status_command(path, &overrides);
+    status.env("GIT_INDEX_FILE", fresh);
+    let fresh_status = run_git(&mut status, timeout)?;
+    validate_status(&fresh_status, allowed)
 }
 
 pub fn check_clean(path: &Path) -> Result<()> {
-    let status = run_git(&mut status_command(path)?, Duration::from_secs(60))?;
-    ensure!(
-        status.is_empty(),
-        "The worktree has local changes. Inspect it before continuing."
-    );
-    let root = path.to_owned();
-    run_git_with_reader(
-        git_command(path).args(["ls-files", "--cached", "--stage", "-v", "-z"]),
-        Duration::from_secs(60),
-        move |stdout| check_index(&root, BufReader::new(stdout)),
-    )
+    check_worktree_status(path, AllowedStatus::Clean)
 }
 
 // Only the built-in simulator supplies this small patch. The check reads
@@ -453,6 +524,10 @@ pub fn inspect(path: &Path, registered: &str) -> Result<Target> {
 mod tests {
     use super::*;
 
+    fn check_index(root: &Path, entries: impl BufRead) -> Result<()> {
+        copy_index_entries(root, entries, &mut std::io::sink())
+    }
+
     #[test]
     fn only_content_filter_settings_are_overridden_once_per_key() {
         let mut names = b"branch.release-\xff.merge\0".repeat(4096);
@@ -478,7 +553,9 @@ mod tests {
     fn checks_the_entire_index_listing_as_raw_nul_terminated_records() {
         let root = Path::new(".");
         let mut listing = b"H 100644 abc1234 0\tfile\nS name\xff\0".repeat(8192);
-        check_index(root, listing.as_slice()).unwrap();
+        let mut copied = Vec::new();
+        copy_index_entries(root, listing.as_slice(), &mut copied).unwrap();
+        assert_eq!(copied, b"100644 abc1234 0\tfile\nS name\xff\0".repeat(8192));
         let end = listing.len();
         for record in [
             b"h 100644 abc1234 0\tfile\0".as_slice(),

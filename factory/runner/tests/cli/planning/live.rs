@@ -420,3 +420,109 @@ fn source_drift_allows_only_inspection_and_worktree_drift_blocks_resume() {
         assert_eq!(calls(&fixture), "call\n");
     }
 }
+
+fn same_timestamp_edit_is_blocked(staged: bool) {
+    use std::os::unix::fs::MetadataExt;
+
+    let (fixture, repo, id, name) = if staged {
+        let (fixture, repo, id) = implemented();
+        (fixture, repo, id, "implementation.txt")
+    } else {
+        let (fixture, repo) = registered_checkout();
+        fs::write(repo.path.join("tracked.txt"), "original\n").unwrap();
+        fixture.git(&repo.path, &["add", "tracked.txt"]);
+        fixture.commit(&repo.path, "track test file");
+        let id = fixture.approved_workflow(&repo);
+        assert!(fixture.cli(["prepare", &id]).status.success());
+        (fixture, repo, id, "tracked.txt")
+    };
+    let tree = fixture.worktree(&repo, &id);
+    let file = tree.join(name);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(946_684_800);
+    let original = fs::read(&file).unwrap();
+    let edited = "x".repeat(original.len());
+    // Retry if the edit crosses a second boundary. Some Git builds track
+    // nanoseconds and detect it directly. The runner must reject it either way.
+    for _ in 0..10 {
+        fs::write(&file, &original).unwrap();
+        fs::File::open(&file).unwrap().set_modified(old).unwrap();
+        fixture.git(&tree, &["update-index", "--refresh"]);
+        let before = fs::metadata(&file).unwrap().ctime();
+        fs::write(&file, &edited).unwrap();
+        fs::File::open(&file).unwrap().set_modified(old).unwrap();
+        let after = fs::metadata(&file).unwrap().ctime();
+        if before == after {
+            break;
+        }
+    }
+    let index = PathBuf::from(fixture.git_output(
+        &tree,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    ));
+    let saved_index = fs::read(&index).unwrap();
+    let objects = fixture.git_output(&repo.path, &["count-objects", "-v"]);
+    let result = fixture.cli(["resume", &id]);
+    assert!(
+        !result.status.success(),
+        "staged={staged}: {}",
+        text(&result.stdout)
+    );
+    let reason = if staged { "unstaged" } else { "local changes" };
+    assert!(
+        text(&result.stderr).contains(reason),
+        "{}",
+        text(&result.stderr)
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), edited);
+    assert_eq!(fs::read(index).unwrap(), saved_index);
+    assert_eq!(
+        fixture.git_output(&repo.path, &["count-objects", "-v"]),
+        objects
+    );
+}
+
+#[test]
+fn same_timestamp_edits_block_clean_worktrees() {
+    same_timestamp_edit_is_blocked(false);
+}
+
+#[test]
+fn same_timestamp_edits_block_staged_worktrees() {
+    same_timestamp_edit_is_blocked(true);
+}
+
+#[test]
+fn removed_intent_to_add_blocks_clean_and_staged_worktrees() {
+    for staged in [false, true] {
+        let (fixture, repo, id) = if staged {
+            implemented()
+        } else {
+            let (fixture, repo) = registered_checkout();
+            let id = fixture.approved_workflow(&repo);
+            assert!(fixture.cli(["prepare", &id]).status.success());
+            (fixture, repo, id)
+        };
+        let tree = fixture.worktree(&repo, &id);
+        let intent = tree.join("intent.txt");
+        fs::write(&intent, "owner content\n").unwrap();
+        fixture.git(&tree, &["add", "--intent-to-add", "intent.txt"]);
+        fs::remove_file(intent).unwrap();
+        assert!(
+            fixture
+                .git_output(&tree, &["status", "--porcelain"])
+                .contains(" D intent.txt")
+        );
+        let index = PathBuf::from(fixture.git_output(
+            &tree,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        ));
+        let saved = fs::read(&index).unwrap();
+        let result = fixture.cli(["resume", &id]);
+        assert!(
+            !result.status.success(),
+            "staged={staged}: {}",
+            text(&result.stdout)
+        );
+        assert_eq!(fs::read(index).unwrap(), saved);
+    }
+}

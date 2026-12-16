@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufReader, Seek, Write};
+use std::io::{Seek, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -8,9 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+#[cfg(test)]
+use super::git_command;
 use super::{
-    check_index, git, git_command, run_git, run_git_with_limit, run_git_with_reader,
-    status_command, worktree_command,
+    AllowedStatus, check_worktree_status, git, run_git, run_git_with_limit, worktree_command,
 };
 
 const MAX_PATCH: usize = 64 * 1024;
@@ -52,23 +53,6 @@ fn validate_path(path: &str) -> Result<()> {
     ensure!(
         !path.is_empty() && path.chars().all(visible),
         "The patch contains an invalid path."
-    );
-    Ok(())
-}
-
-fn check_worktree(path: &Path) -> Result<()> {
-    let root = path.to_owned();
-    run_git_with_reader(
-        git_command(path).args(["ls-files", "--cached", "--stage", "-v", "-z"]),
-        TIMEOUT,
-        move |stdout| check_index(&root, BufReader::new(stdout)),
-    )?;
-    let status = run_git(&mut status_command(path)?, TIMEOUT)?;
-    ensure!(
-        status
-            .split_terminator('\0')
-            .all(|entry| matches!(entry.as_bytes(), [b'A' | b'D' | b'M', b' ', ..])),
-        "The worktree has unstaged, untracked, ignored or unsupported changes."
     );
     Ok(())
 }
@@ -137,7 +121,7 @@ fn staged(command: &mut Command, base: &str) -> Result<(BTreeSet<String>, String
 }
 
 pub fn snapshot(path: &Path) -> Result<String> {
-    check_worktree(path)?;
+    check_worktree_status(path, AllowedStatus::Staged)?;
     let (_, patch) = staged(&mut worktree_command(path)?, "HEAD")?;
     Ok(patch)
 }
@@ -437,6 +421,46 @@ mod tests {
             "base\n"
         );
         assert_eq!(snapshot(&source).unwrap(), "");
+    }
+
+    #[test]
+    fn staged_deletion_remains_valid_with_a_fresh_status_index() {
+        let (_temp, _, linked) = worktree();
+        let patch = DELETE
+            .replace("new.txt", "base.txt")
+            .replace("-new", "-base");
+        let diff = apply(&linked, &patch).unwrap();
+        assert!(diff.contains("deleted file mode 100644"));
+        assert_eq!(snapshot(&linked).unwrap(), diff);
+        assert!(!linked.join("base.txt").exists());
+    }
+
+    #[test]
+    fn unmerged_entries_are_rejected_without_changing_the_index() {
+        let (_temp, _, linked) = worktree();
+        let oid = git_test(&linked, &["rev-parse", "HEAD:base.txt"]);
+        let oid = oid.trim_end();
+        let mut input = tempfile::tempfile().unwrap();
+        writeln!(input, "0 {}\tbase.txt", "0".repeat(oid.len())).unwrap();
+        for stage in 1..=3 {
+            writeln!(input, "100644 {oid} {stage}\tbase.txt").unwrap();
+        }
+        input.rewind().unwrap();
+        run_git(
+            git_command(&linked)
+                .args(["update-index", "--index-info"])
+                .stdin(input),
+            TIMEOUT,
+        )
+        .unwrap();
+        let index = git(
+            &linked,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        )
+        .unwrap();
+        let original = fs::read(&index).unwrap();
+        assert!(snapshot(&linked).is_err());
+        assert_eq!(fs::read(index).unwrap(), original);
     }
 
     #[test]
