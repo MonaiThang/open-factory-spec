@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use factory::parse_yaml_mapping;
@@ -218,6 +218,7 @@ pub fn dispatch(
     checkout: &Path,
     selection: &Selection,
     prompt: &str,
+    verify_stage: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<u8>> {
     let program = grok_executable(settings)?;
     let config = controls(&settings.state, &program, Some(target))?;
@@ -238,19 +239,13 @@ pub fn dispatch(
          to other workflows. Return only a unified Git patch beginning with diff --git. \
          Omit all private specialist identifiers and details from the patch. Return no patch if blocked.\n"
     );
-    let confirm = {
-        let state = settings.state.clone();
-        let program = program.clone();
-        let target = target.clone();
-        let selection = selection.clone();
-        move || {
-            let config = controls(&state, &program, Some(&target))?;
-            selection.verify_approval(&config)?;
-            selection.prompt_context(&report)?;
-            Ok(())
-        }
-    };
-    let patch = run_session(checkout, &program, prompt, confirm)?;
+    let patch = run_session(checkout, &program, || {
+        verify_stage()?;
+        let config = controls(&settings.state, &program, Some(target))?;
+        selection.verify_approval(&config)?;
+        selection.prompt_context(&report)?;
+        Ok(prompt)
+    })?;
     // The owner can revoke a selection while a session is in flight.
     let current_config = controls(&settings.state, &program, Some(target))?;
     selection.verify_approval(&current_config)?;
@@ -449,11 +444,15 @@ fn finish(mut child: Child, timeout: Duration) -> Result<()> {
     }
 }
 
+enum SessionEvent {
+    Ready(mpsc::SyncSender<String>),
+    Finished(Result<Vec<u8>>),
+}
+
 fn run_session(
     checkout: &Path,
     program: &Path,
-    prompt: String,
-    confirm: impl FnOnce() -> Result<()> + Send + 'static,
+    prompt: impl FnOnce() -> Result<String>,
 ) -> Result<Vec<u8>> {
     // ACP accepts prompts through stdin and carries no caller-supplied MCP servers.
     // See https://docs.grok.com/build/cli/headless-scripting#acp
@@ -488,26 +487,56 @@ fn run_session(
     let stdout = child.stdout.take().expect("piped Grok stdout");
     let (send, receive) = mpsc::sync_channel(1);
     let cwd = checkout.to_path_buf();
+    let started = Instant::now();
     // The parent can stop a stalled process even when its stdin or stdout is blocked.
     std::thread::spawn(move || {
         let response = exchange(
             stdin,
             BufReader::new(stdout.take(MAX_PROTOCOL)),
             &cwd,
-            &prompt,
-            confirm,
+            || {
+                // Only the owner of the SQLite connection can confirm the run
+                // is still active after the potentially slow ACP handshake.
+                let (release, wait) = mpsc::sync_channel(1);
+                send.send(SessionEvent::Ready(release))
+                    .map_err(|_| anyhow::anyhow!("Grok Build session ended."))?;
+                wait.recv().context("Grok Build prompt withheld.")
+            },
         );
-        let _ = send.send(response);
+        let _ = send.send(SessionEvent::Finished(response));
     });
-    match receive.recv_timeout(SESSION_TIMEOUT) {
-        Ok(Ok(response)) => {
+    let next = || {
+        receive
+            .recv_timeout(SESSION_TIMEOUT.saturating_sub(started.elapsed()))
+            .context("Grok Build did not finish. Inspect the attempt before retrying.")
+    };
+    let response = next().and_then(|event| {
+        let release = match event {
+            SessionEvent::Ready(release) => release,
+            SessionEvent::Finished(result) => return result,
+        };
+        let prompt = prompt()?;
+        ensure!(
+            started.elapsed() < SESSION_TIMEOUT,
+            "Grok Build session timed out."
+        );
+        release
+            .send(prompt)
+            .map_err(|_| anyhow::anyhow!("Grok Build session ended."))?;
+        match next()? {
+            SessionEvent::Finished(result) => result,
+            SessionEvent::Ready(_) => bail!("Unexpected second Grok Build prompt."),
+        }
+    });
+    match response {
+        Ok(response) => {
             finish(child, Duration::from_secs(5))?;
             Ok(response)
         }
-        result => {
+        Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            result.context("Grok Build did not finish. Inspect the attempt before retrying.")?
+            Err(error)
         }
     }
 }
@@ -516,8 +545,7 @@ fn exchange(
     mut input: impl Write,
     mut output: impl BufRead,
     cwd: &Path,
-    prompt: &str,
-    confirm: impl FnOnce() -> Result<()>,
+    prompt: impl FnOnce() -> Result<String>,
 ) -> Result<Vec<u8>> {
     let mut patch = Vec::new();
     let mut request = |id, method, params, session: Option<&str>| {
@@ -574,7 +602,7 @@ fn exchange(
         .as_str()
         .filter(|id| !id.is_empty())
         .context("Grok Build did not start a session.")?;
-    confirm()?;
+    let prompt = prompt()?;
     let result = request(
         4,
         "session/prompt",

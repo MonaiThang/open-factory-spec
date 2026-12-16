@@ -37,6 +37,15 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethod
 receive
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
 receive
+if [ -f "$STUB_DIR/pause-grok" ]; then
+    touch "$STUB_DIR/grok-ready"
+    i=0
+    while [ -f "$STUB_DIR/pause-grok" ]; do
+        [ "$i" -lt 400 ] || exit 98
+        sleep 0.05
+        i=$((i + 1))
+    done
+fi
 if [ -n "${STUB_REPLACE_BEFORE_GROK_PROMPT:-}" ]; then
     cat "$STUB_DIR/grok-replacement" > "$STUB_REPLACE_BEFORE_GROK_PROMPT"
 fi
@@ -338,6 +347,37 @@ fn specialist_skill_identity_must_be_unambiguous_and_bytes_must_match_at_dispatc
     assert!(!output.status.success());
     assert_specialist_private(&fixture, &output);
     assert!(!fixture.home.join("grok-sessions").exists());
+}
+
+#[test]
+fn stopping_implementation_during_grok_startup_withholds_the_private_prompt() {
+    let (fixture, repo) = grok();
+    let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+    let pause = fixture.home.join("pause-grok");
+    fs::write(&pause, "").unwrap();
+    let child = fixture
+        .command()
+        .args(["implement", &id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fixture.home.join("grok-ready").exists() {
+        assert!(std::time::Instant::now() < deadline, "Grok did not start");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let mut stop = Terminal::open(&fixture, "review-change", &id);
+    stop.send(b"stop\n");
+    assert!(stop.wait().success(), "{}", text(&stop.output));
+    fs::remove_file(pause).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    assert_specialist_private(&fixture, &result);
+    let requests = fs::read_to_string(fixture.home.join("grok-stdin")).unwrap();
+    assert!(requests.contains("session/new"));
+    assert!(!requests.contains("session/prompt"));
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("live change stopped"));
 }
 
 #[test]
