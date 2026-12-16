@@ -168,6 +168,70 @@ fn delivery_creates_one_local_commit_and_a_private_persistent_draft() {
 }
 
 #[test]
+fn delivery_preserves_unicode_title_with_non_utf8_git_commit_encoding() {
+    let (fixture, repo, id) = super::independent::approved_change();
+    let (proposal, base) = prepare_proposal(&fixture, &repo);
+    fixture.git(&repo.path, &["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    let title = "DEMO-123 Improve the café widget";
+    write_proposal(&fixture, &proposal, &base, BRANCH, title);
+    let mut delivery = open_delivery(&fixture, &id, &proposal);
+    assert!(text(&delivery.output).contains(title));
+    delivery.send(b"commit\n");
+    assert!(delivery.wait().success(), "{}", text(&delivery.output));
+    assert_eq!(
+        fixture.git_output(
+            &repo.path,
+            &[
+                "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "show",
+                "-s",
+                "--format=%s",
+                BRANCH
+            ]
+        ),
+        title
+    );
+    assert_eq!(
+        fixture.git_output(&repo.path, &["config", "i18n.commitEncoding"]),
+        "ISO-8859-1"
+    );
+}
+
+#[test]
+fn delivery_supports_unicode_identity_with_non_utf8_git_log_encoding() {
+    let (fixture, repo, id) = super::independent::approved_change();
+    let (proposal, _) = prepare_proposal(&fixture, &repo);
+    fixture.git(&repo.path, &["config", "user.name", "André"]);
+    fixture.git(
+        &repo.path,
+        &["config", "i18n.logOutputEncoding", "ISO-8859-1"],
+    );
+    let mut delivery = open_delivery(&fixture, &id, &proposal);
+    assert!(text(&delivery.output).contains("André"));
+    delivery.send(b"commit\n");
+    assert!(delivery.wait().success(), "{}", text(&delivery.output));
+    assert_eq!(
+        fixture.git_output(
+            &repo.path,
+            &[
+                "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "show",
+                "-s",
+                "--format=%an",
+                BRANCH
+            ]
+        ),
+        "André"
+    );
+    assert_eq!(
+        fixture.git_output(&repo.path, &["config", "i18n.logOutputEncoding"]),
+        "ISO-8859-1"
+    );
+}
+
+#[test]
 fn delivery_rejects_a_different_tree_captured_while_the_live_index_changes() {
     let (mut fixture, repo, id) = super::independent::approved_change();
     let (file, _) = prepare_proposal(&fixture, &repo);

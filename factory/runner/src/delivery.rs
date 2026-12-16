@@ -129,6 +129,8 @@ fn commit_identity(path: &Path, commit: &str) -> Result<(String, String)> {
     let names = git(
         path,
         &[
+            "-c",
+            "i18n.logOutputEncoding=UTF-8",
             "show",
             "-s",
             "--no-show-signature",

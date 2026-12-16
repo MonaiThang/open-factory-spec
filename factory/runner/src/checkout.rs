@@ -173,7 +173,16 @@ pub fn create_commit(path: &Path, tree: &str, base: &str, title: &str) -> Result
     input.rewind()?;
     let oid = run_git(
         worktree_command(path)?
-            .args(["commit-tree", tree, "-p", base, "-F", "-"])
+            .args([
+                "-c",
+                "i18n.commitEncoding=UTF-8",
+                "commit-tree",
+                tree,
+                "-p",
+                base,
+                "-F",
+                "-",
+            ])
             .stdin(input),
         Duration::from_secs(60),
     )
