@@ -216,13 +216,18 @@ pub fn for_planning(id: Uuid, target: &Target) -> Result<Prepared> {
     Ok(Prepared { path, git_dir })
 }
 
+pub fn verify_saved(store: &Store, plan: &Plan, tree: Prepared) -> Result<Prepared> {
+    verify_patch(&plan.target, &tree, &store.saved_patch(plan, &tree)?)?;
+    Ok(tree)
+}
+
 pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
     // A manual replacement may inherit an unfinished reservation. No worker
     // has seen that checkout yet. Only prepare may complete it after approval.
     if let WorktreeState::Ready(tree) =
         store.worktree(plan, &destination(plan.id, &plan.target)?)?
     {
-        verify_ready(&plan.target, tree)?;
+        verify_saved(store, plan, tree)?;
     }
     Ok(())
 }
@@ -234,7 +239,7 @@ pub fn for_revision(settings: &Settings, store: &mut Store, plan: &Plan) -> Resu
         else {
             anyhow::bail!("A reviewed change requires its original checkout.");
         };
-        return verify_ready(&plan.target, saved);
+        return verify_saved(store, plan, saved);
     }
     ensure!(
         plan.workflow && plan.state == "revision_requested",
@@ -258,14 +263,14 @@ fn prepare_checkout(settings: &Settings, store: &mut Store, plan: &Plan) -> Resu
             store.reserve_worktree(plan, &initial)?;
         }
         WorktreeState::Preparing(_) => {}
-        WorktreeState::Ready(saved) => return verify_ready(&plan.target, saved),
+        WorktreeState::Ready(saved) => return verify_saved(store, plan, saved),
     }
 
     // Do not hold a database write transaction while Git populates the tree.
     // A concurrent prepare may have finished before we acquired this lock.
     let lock = private::lock_worktree_parent(parent)?;
     let mut path = match store.worktree(plan, &initial)? {
-        WorktreeState::Ready(saved) => return verify_ready(&plan.target, saved),
+        WorktreeState::Ready(saved) => return verify_saved(store, plan, saved),
         WorktreeState::Unprepared => anyhow::bail!("Missing worktree reservation."),
         WorktreeState::Preparing(path) => path,
     };

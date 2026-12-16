@@ -4,6 +4,7 @@ mod change_review;
 mod checkout;
 mod checks;
 mod failover;
+mod independent;
 mod live;
 mod planning;
 mod private;
@@ -58,9 +59,12 @@ enum Command {
     Status { run_id: Option<Uuid> },
     /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
-    /// Review a simulated patch, stop a paused implementation or close a change revision request.
+    /// Review the staged change or reopen a saved real or simulated decision.
     ReviewChange {
         run_id: Uuid,
+        /// Request independent review of a verified live change. May consume credits.
+        #[arg(long, conflicts_with = "outcomes")]
+        agent: bool,
         /// Rehearse reviewer outcomes in eligible route order.
         #[arg(long, value_delimiter = ',')]
         outcomes: Vec<failover::Outcome>,
@@ -160,9 +164,24 @@ fn run(command: Command) -> Result<()> {
             ensure!(result.passed(), "{summary}");
             summary
         }
-        Command::ReviewChange { run_id, outcomes } => {
+        Command::ReviewChange {
+            run_id,
+            outcomes,
+            agent,
+        } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
+            if store.has_live(run_id)? {
+                ensure!(
+                    outcomes.is_empty(),
+                    "Rehearsal outcomes cannot be used with real changes."
+                );
+                return independent::run(&settings, &mut store, &plan, agent);
+            }
+            ensure!(
+                !agent,
+                "Implement and verify a real change before requesting live review."
+            );
             return change_review::run(&settings, &mut store, &plan, &outcomes);
         }
         Command::Review { run_id } | Command::Resume { run_id } => {
@@ -187,7 +206,11 @@ fn run(command: Command) -> Result<()> {
             let mut store = Store::open(&settings, false)?;
             let previous = store.latest(run_id)?;
             if previous.workflow && previous.state == "approved" {
-                let tree = simulation::prepared(&settings, &store, &previous)?;
+                let tree = if store.has_live(run_id)? {
+                    worktree::live_checkout(&settings, &store, &previous)?.0
+                } else {
+                    simulation::prepared(&settings, &store, &previous)?
+                };
                 store.revise_change(&previous, &tree, &plan)?
             } else {
                 ensure!(

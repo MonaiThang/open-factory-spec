@@ -318,6 +318,10 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open plan storage for update.")?;
         let predecessor = match submission {
+            Submission::ChangeRevision(previous, tree) if live::exists(&tx, previous.id)? => {
+                live::requested(&tx, self.profile, previous, tree)?;
+                "approved"
+            }
             Submission::ChangeRevision(previous, tree) => {
                 let report = change::current(&tx, self.profile, previous, tree)?;
                 ensure!(

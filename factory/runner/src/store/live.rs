@@ -34,6 +34,17 @@ pub enum Stage {
     Implemented,
     Verifying(Vec<crate::checks::Check>),
     Verified,
+    Reviewing(Tool),
+    Pending,
+    Approved,
+    RevisionRequested(String),
+    Stopped,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub tool: Tool,
+    pub findings: String,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +56,8 @@ pub struct Change {
     pub patch: String,
     #[serde(default)]
     pub evidence: Vec<crate::checks::Evidence>,
+    #[serde(default)]
+    pub review: Option<Review>,
 }
 
 impl Change {
@@ -61,6 +74,11 @@ impl Change {
             Stage::Verifying(_) => "verification started, no result saved",
             Stage::Verified if self.passed() => "verification passed",
             Stage::Verified => "verification failed",
+            Stage::Reviewing(_) => "independent review started, no result saved",
+            Stage::Pending => "live change pending",
+            Stage::Approved => "live change approved",
+            Stage::RevisionRequested(_) => "live change revision_requested",
+            Stage::Stopped => "live change stopped",
         };
         let fallback = self
             .fallback
@@ -179,7 +197,35 @@ pub(super) fn history(
     Ok(history)
 }
 
+pub(super) fn requested(
+    db: &Connection,
+    profile: Profile,
+    plan: &Plan,
+    tree: &Prepared,
+) -> Result<(String, String, String)> {
+    revision::confirm_plan(db, profile, plan)?;
+    revision::confirm_tree(db, profile, plan, tree)?;
+    let history = history(db, profile, plan, tree)?;
+    let change = history.current.context("Missing reviewed change.")?;
+    let Stage::RevisionRequested(feedback) = change.stage else {
+        anyhow::bail!("A live revision request is required.")
+    };
+    let review = change.review.context("Missing independent review.")?;
+    let details = format!(
+        "Current staged diff:\n{}\nIndependent review by {}:\n{}\nChecks:\n{}",
+        change.patch,
+        review.tool.name(),
+        review.findings,
+        serde_json::to_string(&change.evidence)?
+    );
+    Ok((feedback, history.tip, details))
+}
+
 impl Store {
+    pub fn saved_patch(&self, plan: &Plan, tree: &Prepared) -> Result<String> {
+        let snapshot = self.db.unchecked_transaction()?;
+        Ok(history(&snapshot, self.profile, plan, tree)?.patch)
+    }
     pub fn has_live(&self, id: Uuid) -> Result<bool> {
         exists(&self.db, id)
     }

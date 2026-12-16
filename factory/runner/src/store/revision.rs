@@ -104,7 +104,16 @@ fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
         .as_deref()
         .filter(|time| !time.is_empty())
         .context("Missing plan decision timestamp.")?;
-    let (feedback, evidence, excerpt) = if plan.state == "approved" {
+    let (feedback, evidence, excerpt) = if plan.state == "approved"
+        && super::live::exists(db, plan.id)?
+    {
+        let (feedback, digest, excerpt) = super::live::requested(db, profile, plan, tree)?;
+        (
+            feedback,
+            Some((decided_at.to_owned(), "live".to_owned(), digest)),
+            excerpt,
+        )
+    } else if plan.state == "approved" {
         ensure!(plan.feedback.is_none(), "Invalid saved plan approval.");
         let report = change::current(db, profile, plan, tree)?;
         let review = report

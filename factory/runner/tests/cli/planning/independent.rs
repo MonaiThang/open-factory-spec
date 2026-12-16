@@ -1,0 +1,314 @@
+use super::*;
+
+const REVIEW: &str =
+    "Independent review: no blocking findings. The implementation and checks are consistent.";
+const FEEDBACK: &str = "private feedback: cover the edge case";
+const REPLACEMENT: &str = "private replacement plan: cover the edge case";
+
+fn reviewer(fixture: &mut Fixture, mode: &str) {
+    super::claude::claude(fixture, mode);
+    if mode == "success" {
+        fixture.write_private(
+            &fixture.home.join("response"),
+            serde_json::to_vec(&json!({
+                "type": "result", "subtype": "success", "is_error": false,
+                "result": REVIEW, "permission_denials": [], "stop_reason": "end_turn"
+            }))
+            .unwrap(),
+        );
+    }
+}
+
+fn calls(fixture: &Fixture) -> String {
+    fs::read_to_string(fixture.home.join("calls")).unwrap_or_default()
+}
+
+#[test]
+fn a_second_contributor_cannot_review_the_revised_change() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+    let revise = fixture.cli(["revise", &id, "--agent"]);
+    assert!(revise.status.success(), "{}", text(&revise.stderr));
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    for content in [FEEDBACK, REVIEW, "+private implementation content"] {
+        assert!(prompt.contains(content));
+    }
+    let mut approval = Terminal::review(&fixture, &id);
+    approval.send(b"approve\n");
+    assert!(approval.wait().success());
+    let patch = "diff --git a/next.txt b/next.txt\nnew file mode 100644\n--- /dev/null\n+++ b/next.txt\n@@ -0,0 +1 @@\n+second change\n";
+    fixture.write_private(
+        &fixture.home.join("response"),
+        serde_json::to_vec(&json!({
+            "type":"result","subtype":"success","is_error":false,"result":patch,
+            "permission_denials":[],"stop_reason":"end_turn"
+        }))
+        .unwrap(),
+    );
+    let second = fixture.cli(["implement", &id]);
+    assert!(second.status.success(), "{}", text(&second.stderr));
+    let tree = fixture.worktree(&repo, &id);
+    assert!(tree.join("next.txt").exists() && tree.join("implementation.txt").exists());
+    let checks = fixture.home.join("checks.yaml");
+    fixture.write_private(&checks, "- kind: test\n  argv: [/usr/bin/true]\n");
+    let mut verify = Terminal::spawn(
+        &fixture,
+        &["verify", &id, "--checks", checks.to_str().unwrap()],
+    );
+    verify.read_until_suffix(Some(b"cancel > "));
+    verify.send(b"run\n");
+    assert!(verify.wait().success(), "{}", text(&verify.output));
+    let before = calls(&fixture);
+    let mut blocked = Terminal::spawn(&fixture, &["review-change", &id, "--agent"]);
+    assert!(!blocked.wait().success());
+    assert!(text(&blocked.output).contains("No independent reviewer"));
+    assert_eq!(calls(&fixture), before);
+}
+
+fn open_review(fixture: &Fixture, id: &str) -> Terminal {
+    let mut terminal = Terminal::spawn(fixture, &["review-change", id, "--agent"]);
+    terminal.read_until_suffix(Some(b"> "));
+    terminal
+}
+
+fn refused(fixture: &Fixture, args: &[&str]) {
+    let mut terminal = Terminal::spawn(fixture, args);
+    assert!(!terminal.wait().success(), "{}", text(&terminal.output));
+}
+
+fn leave_open(fixture: &Fixture, id: &str) {
+    let mut terminal = Terminal::open(fixture, "review-change", id);
+    terminal.send(b"\n");
+    assert!(terminal.wait().success(), "{}", text(&terminal.output));
+}
+
+fn assert_private_summary(output: &Output) {
+    let output = format!("{}{}", text(&output.stdout), text(&output.stderr));
+    for private in [
+        PLAN.trim(),
+        "private implementation content",
+        REVIEW,
+        FEEDBACK,
+        REPLACEMENT,
+    ] {
+        assert!(!output.contains(private), "disclosed {private:?}: {output}");
+    }
+}
+
+fn assert_original_patch(fixture: &Fixture, repo: &Repo, id: &str) {
+    let tree = fixture.worktree(repo, id);
+    assert_eq!(
+        fixture.git_output(&tree, &["diff", "--cached", "--name-status"]),
+        "A\timplementation.txt"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.join("implementation.txt")).unwrap(),
+        "private implementation content\n"
+    );
+    assert!(
+        fixture
+            .git_output(&tree, &["diff", "--name-only"])
+            .is_empty()
+    );
+    assert!(!repo.path.join("implementation.txt").exists());
+}
+
+pub(super) fn approved_change() -> (Fixture, Repo, String) {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let before = calls(&fixture);
+    let mut review = open_review(&fixture, &id);
+    let prompt = text(&review.output);
+    for expected in [
+        PLAN.trim(),
+        "+private implementation content",
+        REVIEW,
+        "claude-code",
+    ] {
+        assert!(prompt.contains(expected), "missing {expected:?}: {prompt}");
+    }
+    review.send(b"approve\n");
+    assert!(review.wait().success(), "{}", text(&review.output));
+    assert_eq!(calls(&fixture), format!("{before}call\n"));
+    assert_original_patch(&fixture, &repo, &id);
+    (fixture, repo, id)
+}
+
+#[test]
+fn independent_claude_review_receives_patch_and_evidence_and_is_saved_once() {
+    let (fixture, repo, id) = approved_change();
+    let input = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    for expected in [PLAN.trim(), "+private implementation content", "exit", "0"] {
+        assert!(input.contains(expected), "missing {expected:?}: {input}");
+    }
+    let args = fs::read_to_string(fixture.home.join("args")).unwrap();
+    assert!(!args.contains(PLAN.trim()));
+    assert!(!args.contains("private implementation content"));
+    assert!(!args.contains(REVIEW));
+    let args: Vec<_> = args.lines().collect();
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--permission-mode", "plan"])
+    );
+    assert!(
+        args.windows(2)
+            .any(|pair| pair == ["--tools", "Read,Glob,Grep"])
+    );
+    let before = calls(&fixture);
+    for command in ["status", "resume"] {
+        let output = fixture.cli([command, &id]);
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            text(&output.stderr)
+        );
+        assert_private_summary(&output);
+    }
+    let mut reopen = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(reopen.wait().success(), "{}", text(&reopen.output));
+    assert!(text(&reopen.output).contains(REVIEW));
+    assert_eq!(calls(&fixture), before);
+    refused(&fixture, &["review-change", &id, "--agent"]);
+    assert_eq!(calls(&fixture), before);
+    assert_original_patch(&fixture, &repo, &id);
+}
+
+#[test]
+fn explicit_agent_and_private_terminal_are_required_for_live_review() {
+    let (mut fixture, _repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let before = calls(&fixture);
+    leave_open(&fixture, &id);
+    refused(&fixture, &["review-change", &id, "--outcomes", "success"]);
+    let redirected = fixture.cli(["review-change", &id, "--agent"]);
+    assert!(!redirected.status.success());
+    assert_private_summary(&redirected);
+    assert_eq!(calls(&fixture), before);
+}
+
+#[test]
+fn a_started_reviewer_failure_is_not_replayed_or_fallen_back() {
+    for mode in ["failed", "invalid", "error", "partial", "denied"] {
+        let (mut fixture, _repo, id) = super::verification::verified();
+        reviewer(&mut fixture, mode);
+        let before = calls(&fixture);
+        refused(&fixture, &["review-change", &id, "--agent"]);
+        let after = calls(&fixture);
+        assert_eq!(after, format!("{before}call\n"), "{mode}");
+        refused(&fixture, &["review-change", &id, "--agent"]);
+        leave_open(&fixture, &id);
+        assert_eq!(calls(&fixture), after, "{mode}");
+        for command in ["status", "resume"] {
+            assert_private_summary(&fixture.cli([command, &id]));
+        }
+    }
+}
+
+#[test]
+fn failed_verification_requires_revision_or_stopping_the_review() {
+    let (mut fixture, _repo, id) = super::live::implemented();
+    let checks = fixture.home.join("failed-checks.yaml");
+    fixture.write_private(&checks, "- kind: test\n  argv: [/bin/sh, -c, 'exit 7']\n");
+    let mut verify = Terminal::spawn(
+        &fixture,
+        &["verify", &id, "--checks", checks.to_str().unwrap()],
+    );
+    verify.read_until_suffix(Some(b"> "));
+    verify.send(b"run\n");
+    assert!(!verify.wait().success());
+    reviewer(&mut fixture, "success");
+    let before = calls(&fixture);
+    let mut review = open_review(&fixture, &id);
+    let prompt = text(&review.output);
+    assert!(prompt.contains(REVIEW), "{prompt}");
+    assert!(prompt.contains("exit Some(7)"), "{prompt}");
+    review.send(b"approve\n");
+    assert!(!review.wait().success());
+    assert_eq!(calls(&fixture), format!("{before}call\n"));
+    let mut review = Terminal::spawn(&fixture, &["review-change", &id]);
+    review.read_until_suffix(Some(b"> "));
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success(), "{}", text(&review.output));
+    assert_eq!(calls(&fixture), format!("{before}call\n"));
+}
+
+#[test]
+fn drift_blocks_review_dispatch_and_stale_owner_approval() {
+    for drift in ["source", "worktree"] {
+        let (mut fixture, repo, id) = super::verification::verified();
+        reviewer(&mut fixture, "success");
+        let before = calls(&fixture);
+        if drift == "source" {
+            fixture.commit(&repo.path, "advance source");
+        } else {
+            fs::write(
+                fixture.worktree(&repo, &id).join("private-owner-edit"),
+                "owner content",
+            )
+            .unwrap();
+        }
+        refused(&fixture, &["review-change", &id, "--agent"]);
+        assert_eq!(calls(&fixture), before, "{drift}");
+    }
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    let after_dispatch = calls(&fixture);
+    fs::write(
+        fixture.worktree(&repo, &id).join("private-owner-edit"),
+        "owner content",
+    )
+    .unwrap();
+    review.send(b"approve\n");
+    assert!(!review.wait().success());
+    assert_eq!(calls(&fixture), after_dispatch);
+}
+
+#[test]
+fn review_request_accepts_a_new_plan_without_discarding_the_staged_patch() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success(), "{}", text(&review.output));
+    let saved_calls = calls(&fixture);
+    assert_original_patch(&fixture, &repo, &id);
+    let file = fixture.home.join("replacement-plan");
+    fixture.write_private(&file, REPLACEMENT);
+    let revised = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(file)
+        .output()
+        .unwrap();
+    assert!(revised.status.success(), "{}", text(&revised.stderr));
+    assert_private_summary(&revised);
+    assert_original_patch(&fixture, &repo, &id);
+    let mut approval = Terminal::review(&fixture, &id);
+    assert!(text(&approval.output).contains(REPLACEMENT));
+    approval.send(b"approve\n");
+    assert!(approval.wait().success(), "{}", text(&approval.output));
+    assert_original_patch(&fixture, &repo, &id);
+    assert_eq!(calls(&fixture), saved_calls);
+    let resumed = fixture.cli(["resume", &id]);
+    assert!(resumed.status.success(), "{}", text(&resumed.stderr));
+    assert_private_summary(&resumed);
+}
+
+#[test]
+fn stopping_a_review_preserves_the_result_without_another_dispatch() {
+    let (mut fixture, repo, id) = super::verification::verified();
+    reviewer(&mut fixture, "success");
+    let mut review = open_review(&fixture, &id);
+    review.send(b"stop\n");
+    assert!(review.wait().success(), "{}", text(&review.output));
+    let saved_calls = calls(&fixture);
+    let mut reopen = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(reopen.wait().success(), "{}", text(&reopen.output));
+    assert!(text(&reopen.output).contains(REVIEW));
+    assert_eq!(calls(&fixture), saved_calls);
+    assert_original_patch(&fixture, &repo, &id);
+}

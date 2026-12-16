@@ -126,7 +126,11 @@ impl<'a> Planner<'a> {
              {input}\n",
             target.base
         );
-        let tree = worktree::verify_ready(target, tree)?;
+        let verify = |store: &Store, tree: Prepared| match request {
+            Request::Initial(..) => worktree::verify_ready(target, tree),
+            Request::Revision(plan, _) => worktree::verify_saved(store, plan, tree),
+        };
+        let tree = verify(store, tree)?;
         verify_selection(settings, target, "codex", self.codex.as_deref())?;
         if let Request::Revision(plan, revision) = request {
             store.check_revision(plan, &tree, revision, None)?;
@@ -158,7 +162,7 @@ impl<'a> Planner<'a> {
                     }
                 }
                 // Waiting for another writer must not let a stale request reach Claude.
-                let tree = worktree::verify_ready(target, tree)?;
+                let tree = verify(store, tree)?;
                 verify_selection(settings, target, "claude", Some(&claude))?;
                 if let Request::Revision(plan, revision) = request {
                     store.check_revision(plan, &tree, revision, Some(reason))?;
@@ -168,7 +172,7 @@ impl<'a> Planner<'a> {
                 (bytes, tree, Some(reason))
             }
         };
-        let tree = worktree::verify_ready(target, tree)?;
+        let tree = verify(store, tree)?;
         match request {
             Request::Initial(id, _) => store.submit_planned(id, target, bytes, &tree, fallback),
             Request::Revision(plan, revision) => {

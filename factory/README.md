@@ -4,7 +4,7 @@
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal
 decisions in SQLite. You can supply a plan yourself or
 [request an enterprise plan](#draft-an-enterprise-plan).
-`plan`, `revise RUN-ID --agent` and `implement` call live agents and may
+`plan`, `revise RUN-ID --agent`, `implement` and `review-change RUN-ID --agent` call live agents and may
 consume credits. Live changes remain local and separate from simulations.
 
 ## Review a plan locally
@@ -297,6 +297,27 @@ submodules or locally installed project dependencies may fail. SQLite
 stores the approved arguments, outcomes and exit codes privately. A
 failure, missing executable or five-minute timeout blocks final approval.
 After interruption, inspect `status`. The runner never replays commands.
+
+## Decide on a live change
+
+After verification, run `factory review-change RUN-ID --agent` in a
+private terminal. The independent reviewer receives the approved plan,
+full staged diff, contributor list and required commands with their results.
+Keep private credentials out of command arguments. Enterprise review
+uses Claude Code first, then Codex, excluding any tool that implemented
+part of the change across all revisions. If neither is eligible, the run
+pauses. An interrupted reviewer is never replayed.
+
+Inspect the exact patch, evidence and findings. Only the owner can
+approve, and only when all required checks passed. Failed checks still
+go to review. Type `revise` and enter feedback or type `stop` to close the
+run. To reopen a saved review, use `factory review-change RUN-ID` without
+`--agent`. It can also stop an incomplete run.
+
+For a revision, run [the revision command](#request-a-revised-plan),
+review the new plan and repeat implementation, verification and review.
+The next patch builds on the retained staged change. Any drift blocks
+approval. Approving a change leaves the result local.
 
 ## Simulate a change
 
