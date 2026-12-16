@@ -29,6 +29,8 @@ impl Profile {
 
 #[derive(Deserialize)]
 struct Preferences {
+    #[serde(default, rename = "freeModels")]
+    free_models: serde_yaml_ng::Value,
     profile: Profile,
     #[serde(default)]
     executables: serde_yaml_ng::Value,
@@ -51,6 +53,7 @@ struct Registration {
 }
 
 pub struct Settings {
+    free_models: serde_yaml_ng::Value,
     pub profile: Profile,
     pub state: PathBuf,
     executables: serde_yaml_ng::Value,
@@ -122,6 +125,7 @@ impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
         let Preferences {
+            free_models,
             profile,
             executables,
         } = parse_preferences(&private::read_config(&config, "settings.yaml")?)
@@ -180,6 +184,7 @@ impl Settings {
             }
         }
         Ok(Self {
+            free_models,
             profile,
             state,
             executables,
@@ -191,9 +196,49 @@ impl Settings {
     // must never silently switch the recipient of a private request.
     pub fn planner_executable(&self, name: &str) -> Result<Option<PathBuf>> {
         ensure!(
-            self.profile == Profile::Enterprise,
-            "Live planning requires the enterprise profile."
+            self.profile == Profile::Enterprise && name != "opencode",
+            "This worker requires the enterprise profile."
         );
+        self.executable(name)
+    }
+
+    pub fn free_models(&self) -> Result<Vec<String>> {
+        ensure!(
+            self.profile == Profile::Experiment,
+            "Free model selection requires experiments."
+        );
+        let models: Vec<String> = serde_yaml_ng::from_value(self.free_models.clone())
+            .context("Supply an ordered freeModels list in settings.yaml.")?;
+        let mut seen = HashSet::new();
+        ensure!(
+            !models.is_empty()
+                && models
+                    .iter()
+                    .all(
+                        |m| m.strip_prefix("opencode/").is_some_and(|id| !id.is_empty()
+                            && id.bytes().all(|b| b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || matches!(b, b'-' | b'.')))
+                            && seen.insert(m)
+                    ),
+            "Select distinct opencode/<id> entries in freeModels."
+        );
+        Ok(models)
+    }
+
+    pub fn experiment_executable(&self) -> Result<PathBuf> {
+        self.free_models()?;
+        ensure!(
+            cfg!(target_os = "macos")
+                && Path::new("/usr/bin/sandbox-exec").is_file()
+                && Path::new("/usr/bin/curl").is_file(),
+            "Live experiments require macOS process isolation and system curl."
+        );
+        self.executable("opencode")?
+            .context("A native OpenCode executable is required.")
+    }
+
+    fn executable(&self, name: &str) -> Result<Option<PathBuf>> {
         ensure!(
             self.executables.is_null() || self.executables.is_mapping(),
             "Check executables in settings.yaml."

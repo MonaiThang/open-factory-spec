@@ -1,6 +1,6 @@
 use crate::failover::{self, Outcome};
 use crate::planning::verify_selection;
-use crate::settings::Settings;
+use crate::settings::{Profile, Settings};
 use crate::store::live::{Change, History, Review, Stage, Tool};
 use crate::store::{self, Decision, Plan, Store};
 use crate::worktree::Prepared;
@@ -103,8 +103,24 @@ fn dispatch(
         serde_json::to_string(&result.evidence)?,
         result.patch
     );
-    let (tool, bytes, active) =
-        enterprise_review(settings, store, plan, tree, before, &mut result, &prompt)?;
+    let (tool, bytes, active) = if settings.profile == Profile::Enterprise {
+        enterprise_review(settings, store, plan, tree, before, &mut result, &prompt)?
+    } else {
+        settings.experiment_executable()?;
+        let tool = Tool::OpenCode;
+        result.stage = Stage::Reviewing(tool);
+        let active = store.advance(plan, tree, before, &result)?;
+        live::unchanged(settings, store, plan, tree, &active)?;
+        let bytes = store.experiment(
+            settings,
+            tree,
+            &prompt,
+            (plan.id, plan.revision),
+            "review",
+            |current| live::unchanged(current, store, plan, tree, &active),
+        )?;
+        (tool, bytes, active)
+    };
     live::unchanged(settings, store, plan, tree, &active)?;
     result.review = Some(Review {
         tool,
@@ -165,7 +181,7 @@ pub fn run(settings: &Settings, store: &mut Store, plan: &Plan, agent: bool) -> 
     }
     if let Some(review) = &change.review {
         ensure!(
-            !history.contributors.contains(&review.tool),
+            history.independent(settings.profile, review.tool),
             "Review is no longer independent."
         );
         writeln!(

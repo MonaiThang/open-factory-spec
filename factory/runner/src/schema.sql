@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS worktrees (
 CREATE TABLE IF NOT EXISTS revision_attempts (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
-    profile TEXT NOT NULL CHECK (profile='enterprise'),
-    tool TEXT NOT NULL CHECK (tool='codex'),
+    profile TEXT NOT NULL,
+    tool TEXT NOT NULL CHECK ((profile='enterprise' AND tool='codex') OR (profile='experiment' AND tool='opencode')),
     request_sha256 TEXT NOT NULL,
     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     fallback_reason TEXT CHECK (fallback_reason IN ('unavailable', 'transient-error')),
@@ -73,6 +73,18 @@ CREATE TABLE IF NOT EXISTS revision_attempts (
     saved_digest TEXT,
     PRIMARY KEY (run_id, revision),
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
+-- Null outcome means interrupted or uncertain. A revision is a new visit.
+CREATE TABLE IF NOT EXISTS experiment_attempts (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('plan','implement','review')),
+    position INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    outcome TEXT CHECK (outcome IN ('unavailable','rate-limited','success')),
+    PRIMARY KEY (run_id,revision,role,position),
+    UNIQUE (run_id,revision,role,model)
 );
 
 -- Each live result is bound to its plan approval, registered worktree
