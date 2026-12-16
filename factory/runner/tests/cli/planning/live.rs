@@ -75,6 +75,8 @@ fn assert_worker_input(fixture: &Fixture, repo: &Repo, id: &str) {
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains(PLAN.trim()));
     assert!(prompt.contains(&base));
+    assert!(prompt.contains("unified Git patch"));
+    assert!(!prompt.contains("Return the diff, new files, checks run"));
     assert!(!args.contains(PLAN.trim()));
     assert!(!args.contains(&base));
     assert_eq!(

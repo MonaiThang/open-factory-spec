@@ -76,8 +76,8 @@ blueprint:
     implement:
       worker: implementer
       inputs: Approved plan revision, isolated checkout and prior feedback.
-      prompt: Implement the approved step with regression coverage.
-      outputs: Diff, affected behaviour, checks performed and unresolved issues.
+      prompt: Propose the approved step with regression coverage in a read-only session.
+      outputs: Incremental unified Git patch for the runner to validate and stage.
       to: verify
 
     automation:
@@ -85,8 +85,8 @@ blueprint:
       inputs: >-
         Approved plan revision, isolated checkout and the validated trigger or skill
         from intake confirmed for this revision.
-      prompt: Perform only the approved specialist task and capture its result.
-      outputs: Resulting artefact or diff, checks performed and any side effects.
+      prompt: Propose only the approved specialist change using the supplied context.
+      outputs: Incremental unified Git patch for the runner to validate and stage.
       to: verify
 
     verify:

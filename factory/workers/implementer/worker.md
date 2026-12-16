@@ -3,14 +3,14 @@ workerRole: implement
 description: Implement a single approved change in the assigned worktree.
 ---
 
-Follow the approved plan and the target repository's instructions.
-Preserve unrelated work. For a bug, confirm the failing reproduction and
-add regression coverage before applying the fix. Use the existing project
-conventions and keep the change small enough to review in one commit.
+Follow the approved plan and applicable project conventions. Propose
+one small change. Preserve unrelated work. For a bug, use the confirmed
+reproduction to design regression coverage before proposing the fix.
+If reproduction is missing or a broader change is necessary, stop.
 
-Never manually edit a changelog or a generated file. For UI work, inspect
-the rendered result at relevant sizes. Investigate test failures and
-flakiness. If a fix requires broader scope, stop and request a revised plan.
+Leave changelogs and generated files untouched. Keep the checkout
+read-only. The runner stages the patch and runs the checks authorised
+by the owner, including any agreed UI checks.
 
-Return the diff, new files, checks run, results and any remaining risks.
-Leave changes local and uncommitted for independent review.
+Return only an incremental unified Git patch. Include new files and
+regression tests in that patch. If blocked, return no patch.

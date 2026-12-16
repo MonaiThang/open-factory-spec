@@ -217,6 +217,8 @@ fn approved_skill_is_read_in_the_linked_checkout_and_grok_only_returns_a_patch()
     );
     assert_eq!(requests[2]["params"]["mcpServers"], json!([]));
     let prompt = requests[3]["params"]["prompt"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains("unified Git patch"));
+    assert!(!prompt.contains("repeat the [Grok inspection"));
     assert!(prompt.contains(INSTRUCTIONS));
     assert!(prompt.contains(PLAN.trim()));
     assert!(!prompt.contains(fixture.home.join("SKILL.md").to_str().unwrap()));
