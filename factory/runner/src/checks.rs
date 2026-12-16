@@ -148,6 +148,38 @@ pub fn run(path: &Path, check: &Check) -> Result<Evidence> {
     run_with_timeout(path, check, CHECK_TIMEOUT)
 }
 
+#[cfg(windows)]
+fn check_job() -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    // SAFETY: null arguments request an unnamed, non-inheritable job handle.
+    let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: CreateJobObjectW returned a new owned handle.
+    let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // SAFETY: limits points to a valid structure for the duration of this call.
+    let set = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+    };
+    if set == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(job)
+}
+
 fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evidence> {
     let Some((program, args)) = check.argv.split_first() else {
         return Ok(evidence(check, None, "Check could not start."));
@@ -183,10 +215,31 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    let job = match check_job() {
+        Ok(job) => job,
+        Err(_) => return Ok(evidence(check, None, "Check could not start.")),
+    };
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(_) => return Ok(evidence(check, None, "Check could not start.")),
     };
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
+
+        // The ordinary Command API cannot assign before the child starts.
+        // A child created in this brief interval may escape the job.
+        // SAFETY: both handles remain valid for the duration of this call.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+        if assigned == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(evidence(check, None, "Check could not be contained."));
+        }
+    }
     let status = child.wait_timeout(timeout);
     // SAFETY: the child was started in its own process group. Stopping that
     // group does not access memory and prevents its ordinary descendants from
@@ -195,6 +248,8 @@ fn run_with_timeout(path: &Path, check: &Check, timeout: Duration) -> Result<Evi
     unsafe {
         nix::libc::killpg(child.id() as nix::libc::pid_t, nix::libc::SIGKILL);
     }
+    #[cfg(windows)]
+    drop(job);
     match status {
         Ok(Some(status)) => {
             let exit = status.code();
@@ -362,5 +417,112 @@ mod tests {
         assert!(!result.passed());
         assert_eq!(result.exit, None);
         assert_eq!(result.summary, "Check timed out.");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_check_descendants_stop_after_success_or_timeout() {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+
+        let module = module_path!().split_once("::").unwrap().1;
+        for timeout in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            fs::write(root.path().join("check-child-fixture"), "").unwrap();
+            let parent = if timeout {
+                "windows_test_timeout_parent"
+            } else {
+                "windows_test_success_parent"
+            };
+            let check = Check {
+                kind: "test".into(),
+                argv: vec![
+                    env::current_exe().unwrap().to_str().unwrap().into(),
+                    "--exact".into(),
+                    format!("{module}::{parent}"),
+                    "--ignored".into(),
+                ],
+            };
+            let result = run_with_timeout(root.path(), &check, Duration::from_secs(10)).unwrap();
+            assert_eq!(result.passed(), !timeout);
+            if timeout {
+                assert_eq!(result.summary, "Check timed out.");
+            }
+            let pid: u32 = fs::read_to_string(root.path().join("child-pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            // SAFETY: OpenProcess returns a process handle that is closed below.
+            unsafe {
+                let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                if handle.is_null() {
+                    assert_eq!(
+                        std::io::Error::last_os_error().raw_os_error(),
+                        Some(ERROR_INVALID_PARAMETER as i32)
+                    );
+                } else {
+                    let state = WaitForSingleObject(handle, 5000);
+                    CloseHandle(handle);
+                    assert_eq!(state, WAIT_OBJECT_0, "check descendant still running");
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows_start_descendant() {
+        if !Path::new("check-child-fixture").is_file() {
+            return;
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::windows_test_descendant"),
+                "--ignored",
+            ])
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(8);
+        loop {
+            assert!(child.try_wait().unwrap().is_none());
+            if Path::new("child-pid").is_file() {
+                // Leave the descendant running so the outer test observes job cleanup.
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn windows_test_success_parent() {
+        windows_start_descendant();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn windows_test_timeout_parent() {
+        if Path::new("check-child-fixture").is_file() {
+            windows_start_descendant();
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn windows_test_descendant() {
+        if Path::new("check-child-fixture").is_file() {
+            fs::write("child-pid.tmp", std::process::id().to_string()).unwrap();
+            fs::rename("child-pid.tmp", "child-pid").unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        }
     }
 }
