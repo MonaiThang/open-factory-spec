@@ -1,4 +1,4 @@
-//! One active detached checkout per approved workflow. Only prepare may create it.
+//! One detached checkout per workflow, created at live intake or after manual approval.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -7,18 +7,18 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use uuid::Uuid;
 
-use crate::checkout::{self, git};
+use crate::checkout::{self, Target, git};
 use crate::private;
 use crate::settings::{BASE_CHANGED, Settings};
 use crate::store::{Plan, Store, WorktreeState};
 
-fn destination(plan: &Plan) -> Result<PathBuf> {
-    let source = Path::new(&plan.target.path);
+fn destination(id: Uuid, target: &Target) -> Result<PathBuf> {
+    let source = Path::new(&target.path);
     Ok(source
         .parent()
         .context("Checkout has no parent directory.")?
         .join(".worktrees")
-        .join(plan.id.to_string())
+        .join(id.to_string())
         .join(
             source
                 .file_name()
@@ -116,11 +116,11 @@ fn interrupted_checkout(plan: &Plan, path: &Path) -> Result<bool> {
     }
 }
 
-fn verify(plan: &Plan, path: &Path) -> Result<String> {
+fn verify(target: &Target, path: &Path) -> Result<String> {
     let marker = checked_marker(path)?;
     // A clone can share the origin and commit. Require the same Git common
     // directory and a registration pointing back to this exact checkout.
-    let source = Path::new(&plan.target.path);
+    let source = Path::new(&target.path);
     let common = git_directory(source, "--git-common-dir")?;
     let admin = git_directory(path, "--absolute-git-dir")?;
     ensure!(
@@ -145,9 +145,9 @@ fn verify(plan: &Plan, path: &Path) -> Result<String> {
             .is_ok_and(|m| m.is_file()),
         "The worktree index is missing or redirected. Inspect it before continuing."
     );
-    let target = checkout::inspect(path, &plan.target.repository)?;
+    let linked = checkout::inspect(path, &target.repository)?;
     ensure!(
-        target.base == plan.target.base
+        linked.base == target.base
             && git(path, &["rev-parse", "--symbolic-full-name", "HEAD"])? == "HEAD",
         "The worktree must be detached at the approved base commit."
     );
@@ -158,18 +158,44 @@ fn verify(plan: &Plan, path: &Path) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("Git directory must be UTF-8."))
 }
 
-fn verify_ready(plan: &Plan, saved: Prepared) -> Result<Prepared> {
+pub fn verify_ready(target: &Target, saved: Prepared) -> Result<Prepared> {
     ensure!(
-        verify(plan, &saved.path)? == saved.git_dir,
+        verify(target, &saved.path)? == saved.git_dir,
         "The worktree registration changed."
     );
     Ok(saved)
 }
 
+// A fresh planning attempt has no approved plan. Never adopt or replace
+// another attempt's checkout, even if its source and commit are identical.
+pub fn for_planning(id: Uuid, target: &Target) -> Result<Prepared> {
+    let mut path = destination(id, target)?;
+    let parent = path.parent().unwrap();
+    private::check_worktree_slot(parent)?;
+    let lock = private::lock_worktree_parent(parent)?;
+    if path.is_file() && private::is_worktree_lock(&path, &lock)? {
+        path = retry_destination(&path, Uuid::new_v4());
+    }
+    private::check_worktree_slot(&path)?;
+    checkout::add_worktree(target, &path, &lock)?;
+    let git_dir = verify(target, &path)?;
+    Ok(Prepared { path, git_dir })
+}
+
+// A planning or revision checkout can change while the owner reads the plan.
+// First-time manual workflows still have no worktree until after approval.
+pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
+    match store.worktree(plan, &destination(plan.id, &plan.target)?)? {
+        WorktreeState::Unprepared => Ok(()),
+        WorktreeState::Preparing(_) => anyhow::bail!("The checkout is still being prepared."),
+        WorktreeState::Ready(saved) => verify_ready(&plan.target, saved).map(|_| ()),
+    }
+}
+
 pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {
     plan.verify_saved_approval()?;
     settings.verify_target(&plan.target)?;
-    let initial = destination(plan)?;
+    let initial = destination(plan.id, &plan.target)?;
     let parent = initial.parent().unwrap();
     match store.worktree(plan, &initial)? {
         WorktreeState::Unprepared => {
@@ -177,14 +203,14 @@ pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Pr
             store.reserve_worktree(plan, &initial)?;
         }
         WorktreeState::Preparing(_) => {}
-        WorktreeState::Ready(saved) => return verify_ready(plan, saved),
+        WorktreeState::Ready(saved) => return verify_ready(&plan.target, saved),
     }
 
     // Do not hold a database write transaction while Git populates the tree.
     // A concurrent prepare may have finished before we acquired this lock.
     let lock = private::lock_worktree_parent(parent)?;
     let mut path = match store.worktree(plan, &initial)? {
-        WorktreeState::Ready(saved) => return verify_ready(plan, saved),
+        WorktreeState::Ready(saved) => return verify_ready(&plan.target, saved),
         WorktreeState::Unprepared => anyhow::bail!("Missing worktree reservation."),
         WorktreeState::Preparing(path) => path,
     };
@@ -209,7 +235,7 @@ pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Pr
     if needs_checkout {
         checkout::add_worktree(&plan.target, &path, &lock)?;
     }
-    let git_dir = verify(plan, &path)?;
+    let git_dir = verify(&plan.target, &path)?;
     settings.verify_target(&plan.target)?;
     store.finish_worktree(plan, &path, &git_dir)?;
     Ok(Prepared { path, git_dir })
@@ -252,12 +278,12 @@ impl Checkpoint {
 pub fn checkpoint(settings: &Settings, store: &Store, plan: &Plan) -> Result<Checkpoint> {
     plan.verify_saved_approval()?;
     let current = settings.source_base_matches(&plan.target)?;
-    let saved = store.worktree(plan, &destination(plan)?)?;
+    let saved = store.worktree(plan, &destination(plan.id, &plan.target)?)?;
     if !current {
         let WorktreeState::Ready(tree) = saved else {
             anyhow::bail!(BASE_CHANGED);
         };
-        return Ok(Checkpoint::Historical(verify_ready(plan, tree)?));
+        return Ok(Checkpoint::Historical(verify_ready(&plan.target, tree)?));
     }
     match saved {
         WorktreeState::Unprepared => Ok(Checkpoint::Paused(
@@ -266,6 +292,6 @@ pub fn checkpoint(settings: &Settings, store: &Store, plan: &Plan) -> Result<Che
         WorktreeState::Preparing(_) => Ok(Checkpoint::Paused(
             "Worktree preparation is incomplete. Run prepare with this run ID to retry.",
         )),
-        WorktreeState::Ready(tree) => Ok(Checkpoint::Ready(verify_ready(plan, tree)?)),
+        WorktreeState::Ready(tree) => Ok(Checkpoint::Ready(verify_ready(&plan.target, tree)?)),
     }
 }

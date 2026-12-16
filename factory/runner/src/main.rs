@@ -1,8 +1,9 @@
-//! Local plan review and workflow recovery. No operation dispatches a worker.
+//! Only the explicit plan command dispatches a live worker.
 
 mod change_review;
 mod checkout;
 mod failover;
+mod planning;
 mod private;
 mod settings;
 mod simulation;
@@ -22,7 +23,7 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Review local factory plans and resume saved workflows"
+    about = "Draft and review factory plans and resume saved workflows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -33,6 +34,13 @@ struct Cli {
 enum Command {
     /// Check the registered repositories and initialise private SQLite state.
     Init,
+    /// Send a private request and registered checkout context to Codex for live enterprise planning.
+    Plan {
+        checkout: PathBuf,
+        /// Private request file outside Git. The resulting plan requires terminal review.
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Save the first plan for a registered checkout.
     Start {
         checkout: PathBuf,
@@ -94,6 +102,7 @@ fn run(command: Command) -> Result<()> {
                 settings.profile.name()
             )
         }
+        Command::Plan { checkout, request } => planning::run(&settings, &checkout, &request)?,
         Command::Start {
             checkout,
             plan,
@@ -172,10 +181,7 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             }
             worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
                 Some(result) => result.summary(),
-                None => {
-                    "Isolated worktree ready. Run simulate to rehearse a change. No agent has run."
-                        .to_owned()
-                }
+                None => "Isolated worktree ready. Run simulate to rehearse a change.".to_owned(),
             },
         },
         "stopped" => "This workflow is closed.".to_owned(),
@@ -320,6 +326,9 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             "The selected profile changed. No decision recorded."
         );
         current.verify_target(&plan.target)?;
+        if matches!(decision, Decision::Approve) && plan.workflow {
+            worktree::verify_before_approval(store, &plan)?;
+        }
     }
     let confirmation = store.decide(&plan, decision)?;
     confirm(&confirmation);

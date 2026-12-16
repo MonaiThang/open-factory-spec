@@ -23,7 +23,21 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
     profile TEXT NOT NULL
 );
 
--- A reservation precedes Git. Only a verified linked checkout has a git_dir.
+-- Record live intake before Git or the CLI starts. A request is never an
+-- approvable plan. Only a successful attempt gets a matching plans row.
+CREATE TABLE IF NOT EXISTS planning_attempts (
+    run_id TEXT NOT NULL PRIMARY KEY,
+    profile TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    checkout TEXT NOT NULL,
+    repository TEXT NOT NULL,
+    base TEXT NOT NULL,
+    request_sha256 TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Live intake saves a verified checkout with its pending plan. Manual
+-- workflows reserve one after approval, before Git populates the directory.
 CREATE TABLE IF NOT EXISTS worktrees (
     run_id TEXT NOT NULL PRIMARY KEY REFERENCES workflow_runs(run_id),
     profile TEXT NOT NULL,

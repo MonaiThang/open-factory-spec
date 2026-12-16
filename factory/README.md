@@ -1,11 +1,11 @@
 # Monai's personal software factory
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
-tools. The [Rust runner](runner/src/main.rs) records plans and terminal decisions in
-SQLite. It can prepare an isolated Git worktree for an approved,
-owner-supplied plan and rehearse implementation, independent review and
-a final human decision with a synthetic patch.
-It does not call agents, start triggers or spend model credits.
+tools. The [Rust runner](runner/src/main.rs) records plans and terminal
+decisions in SQLite. You can supply a plan yourself or
+[ask Codex to draft one](#draft-an-enterprise-plan-with-codex).
+**Only `plan` calls a live agent and may consume credits.** Implementation,
+independent review and the final decision still use a synthetic patch.
 
 ## Review a plan locally
 
@@ -82,12 +82,52 @@ the confirmation cannot reach standard output. It tries to send a warning
 and the summary to standard error. Check `status` before retrying, especially
 after `start`, which creates a new run each time.
 
+## Draft an enterprise plan with Codex
+
+Run `init` for the enterprise profile first. Use this command only for an
+ordinary change you authorise Codex to plan. Codex receives the request
+and can read repository content. Use an approved account and a trusted
+checkout. Review the CLI's configured hooks, MCP servers and file access
+first. The read-only sandbox restricts shell writes but does not isolate
+all readable files or control every integration.
+
+Write the request to a private file using the same permissions, UTF-8
+format and 64 KiB limit as a [manual plan](#review-a-plan-locally).
+Replace `CHECKOUT` with the registered root and `REQUEST` with the file's
+absolute path. Each invocation starts a **new** planning attempt.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- plan "CHECKOUT" --request "REQUEST"
+```
+
+The runner pins the source commit, creates a clean detached worktree and
+sends the request, base and [planner instructions](workers/planner/worker.md)
+to Codex over standard input. It requests a read-only, ephemeral session
+with native model settings, disables apps, plugins, web search and
+subagents, and prevents approval prompts. It discards CLI logs and checks
+the checkout, source revision and profile again before saving the final
+message as a pending workflow plan.
+
+Use the returned ID with `review RUN-ID` or `resume RUN-ID`. Inspect the
+plan before deciding. The runner verifies the worktree again on approval.
+If it has changed, inspect it privately. You can still stop the run.
+Approval starts no implementation. For a revision, use
+`revise RUN-ID --plan "PLAN"` with a replacement you supply.
+
+If interrupted, check `status` first. SQLite records the attempt and a
+request digest before preparing the checkout. `Codex planning  no plan saved`
+means the attempt is still running or ended without a reviewable plan.
+The runner waits up to ten minutes for Codex. Check that it has stopped
+and inspect any retained worktree under `.worktrees/<run-id>/` before
+starting another attempt. There is no automatic retry or fallback yet.
+Neither `resume` nor `status` calls Codex.
+
 ## Resume a workflow after an interruption
 
-To start a resumable workflow, add `--workflow` when you submit the first
-plan. SQLite saves that choice and the plan in one transaction. Existing
-runs and plans started without the flag stay review-only. Use `review`
-for those runs, even after running `init` again.
+For a manual plan, add `--workflow` to `start` to enable recovery.
+SQLite saves that choice and the plan in one transaction. Manual runs
+started without the flag stay review-only, even after running `init` again.
+Plans drafted by Codex always support recovery once saved.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- start "CHECKOUT" --plan "PLAN" --workflow
@@ -112,14 +152,16 @@ ends the command. No agent runs.
 
 ## Prepare an approved workflow
 
-Start the run with `--workflow` and approve the plan through `review` or
-`resume`. From the factory repository root, run `prepare` with its run ID.
+Approve a workflow plan through `review` or `resume`. From the factory
+repository root, run `prepare` with its run ID.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare RUN-ID
 ```
 
-Git creates a linked worktree with a detached HEAD at the saved base commit.
+For manual plans, Git creates a linked worktree with a detached HEAD at
+the saved base commit. For Codex plans, `prepare` verifies and reuses the
+worktree created during planning.
 Its usual path is `<checkout-parent>/.worktrees/<run-id>/<source-directory-name>`.
 If the directory name resolves to the run's `.prepare.lock` file, the runner
 keeps the lock and uses a `retry-<uuid>` directory beside it. The confirmation
@@ -306,13 +348,14 @@ With the default Cargo target directory, run
 `factory/runner/target/release/factory status` on Unix or
 `& .\factory\runner\target\release\factory.exe status` in PowerShell.
 Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
-`prepare`, `simulate` and `review-change`.
+`prepare`, `simulate` and `review-change`. Only `plan` also requires
+the [Codex CLI](SETUP.md#verify-codex-for-enterprise-use).
 
 ## Planned agent workflow
 
-[The blueprint](factory.yaml) describes the full workflow. Automated
-planning, live agent execution, project checks and review of real changes
-are pending.
+[The blueprint](factory.yaml) describes the full workflow. Live support
+currently covers the first enterprise plan with Codex. Other agents,
+automatic live failover, project checks and real changes are pending.
 
 Each run covers one reviewable change or one internal research question.
 The [foreman](workers/foreman/worker.md) handles routing, verification

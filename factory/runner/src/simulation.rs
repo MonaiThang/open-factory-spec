@@ -112,7 +112,7 @@ impl Report {
             Dispatch::summary,
         );
         format!(
-            "Simulation only. No agent ran.\n{attempts}\n{}",
+            "Simulation only. No agent ran during this rehearsal.\n{attempts}\n{}",
             self.contributors.summary()
         )
     }

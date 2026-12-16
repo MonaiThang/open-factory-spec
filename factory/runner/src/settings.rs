@@ -27,10 +27,11 @@ impl Profile {
     }
 }
 
-// Other settings belong to the future CLI adapters.
 #[derive(Deserialize)]
 struct Preferences {
     profile: Profile,
+    #[serde(default)]
+    executables: serde_yaml_ng::Value,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +53,7 @@ struct Registration {
 pub struct Settings {
     pub profile: Profile,
     pub state: PathBuf,
+    executables: serde_yaml_ng::Value,
     checkouts: HashMap<PathBuf, String>,
 }
 
@@ -119,9 +121,11 @@ fn matches_legacy_unc(current: &Target, saved: &Target) -> bool {
 impl Settings {
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
-        let Preferences { profile } =
-            parse_preferences(&private::read_config(&config, "settings.yaml")?)
-                .context("Check settings.yaml and select enterprise or experiment.")?;
+        let Preferences {
+            profile,
+            executables,
+        } = parse_preferences(&private::read_config(&config, "settings.yaml")?)
+            .context("Check settings.yaml and select enterprise or experiment.")?;
         let registry = parse_registry(&private::read_config(&config, "repositories.yaml")?)
             .context("Provide enterprise and experiment lists in repositories.yaml. Use [] for an unused profile.")?;
 
@@ -178,8 +182,49 @@ impl Settings {
         Ok(Self {
             profile,
             state,
+            executables,
             checkouts,
         })
+    }
+
+    // Resolve the CLI before changing directories. A broken private override
+    // must never silently switch the recipient of a private request.
+    pub fn codex(&self) -> Result<PathBuf> {
+        ensure!(
+            self.profile == Profile::Enterprise,
+            "Live Codex planning requires the enterprise profile."
+        );
+        ensure!(
+            self.executables.is_null() || self.executables.is_mapping(),
+            "Check executables in settings.yaml."
+        );
+        let program = if let Some(value) = self.executables.get("codex") {
+            let path = Path::new(
+                value
+                    .as_str()
+                    .context("Check executables.codex in settings.yaml.")?,
+            );
+            ensure!(
+                path.is_absolute() && path.is_file(),
+                "Set executables.codex to the absolute path of the Codex CLI."
+            );
+            path.to_path_buf()
+        } else {
+            let name = if cfg!(windows) { "codex.exe" } else { "codex" };
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .filter(|dir| dir.is_absolute())
+                .map(|dir| dir.join(name))
+                .find(|path| path.is_file())
+                .context("Cannot find Codex. Check PATH or set executables.codex.")?
+        };
+        #[cfg(windows)]
+        ensure!(
+            program
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+            "Use the native Codex executable on Windows."
+        );
+        dunce::canonicalize(program).context("Cannot resolve the Codex executable.")
     }
 
     pub fn verify_all(&self) -> Result<usize> {

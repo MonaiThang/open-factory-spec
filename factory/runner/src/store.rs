@@ -31,6 +31,12 @@ pub enum WorktreeState {
     Ready(Prepared),
 }
 
+enum Submission<'a> {
+    Manual,
+    Planned(&'a Prepared),
+    ChangeRevision(&'a Plan, &'a Prepared),
+}
+
 pub struct Plan {
     pub id: Uuid,
     pub revision: i64,
@@ -46,6 +52,15 @@ pub struct Plan {
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn read_document(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    private::open_plan(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("Cannot read the private file.")?;
+    Ok(bytes)
 }
 
 // Keep the BOM and line endings in the saved bytes and their digest.
@@ -145,7 +160,51 @@ impl Store {
     }
 
     pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
-        self.submit(Uuid::new_v4(), 1, target, path, workflow, None)
+        self.submit(
+            Uuid::new_v4(),
+            1,
+            target,
+            path,
+            workflow,
+            Submission::Manual,
+        )
+    }
+
+    pub fn begin_planning(&mut self, target: &Target, request: &[u8]) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open planning storage.")?;
+        tx.execute_batch(include_str!("schema.sql"))
+            .context("Cannot initialise planning storage.")?;
+        insert_one(
+            &tx,
+            "INSERT INTO planning_attempts
+             (run_id, profile, tool, checkout, repository, base, request_sha256)
+             VALUES (?, ?, 'codex', ?, ?, ?, ?)",
+            params![
+                id.to_string(),
+                self.profile.name(),
+                target.path,
+                target.repository,
+                target.base,
+                digest(request)
+            ],
+        )
+        .context("Cannot record the planning attempt.")?;
+        tx.commit().context("Cannot save the planning attempt.")?;
+        Ok(id)
+    }
+
+    pub fn submit_planned(
+        &mut self,
+        id: Uuid,
+        target: &Target,
+        path: &Path,
+        tree: &Prepared,
+    ) -> Result<String> {
+        self.submit(id, 1, target, path, true, Submission::Planned(tree))
     }
 
     pub fn revise(&mut self, previous: &Plan, path: &Path) -> Result<String> {
@@ -155,7 +214,7 @@ impl Store {
             &previous.target,
             path,
             previous.workflow,
-            None,
+            Submission::Manual,
         )
     }
 
@@ -171,7 +230,7 @@ impl Store {
             &previous.target,
             path,
             true,
-            Some((previous, tree)),
+            Submission::ChangeRevision(previous, tree),
         )
     }
 
@@ -182,19 +241,15 @@ impl Store {
         target: &Target,
         path: &Path,
         workflow: bool,
-        change_request: Option<(&Plan, &Prepared)>,
+        submission: Submission<'_>,
     ) -> Result<String> {
-        let mut bytes = Vec::new();
-        private::open_plan(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .context("Cannot read plan file.")?;
+        let bytes = read_document(path)?;
         display_text(&bytes)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open plan storage for update.")?;
-        let predecessor = if let Some((previous, tree)) = change_request {
+        let predecessor = if let Submission::ChangeRevision(previous, tree) = submission {
             let report = change::current(&tx, self.profile, previous, tree)?;
             ensure!(
                 report
@@ -254,7 +309,7 @@ impl Store {
                 )
                 .context("Cannot retain the worktree for the new revision.")?;
             ensure!(
-                change_request.is_none() || updated == 1,
+                !matches!(submission, Submission::ChangeRevision(..)) || updated == 1,
                 "The reviewed worktree changed."
             );
         }
@@ -269,6 +324,16 @@ impl Store {
                 params![id.to_string(), self.profile.name()],
             )
             .context("Cannot save workflow. No plan was submitted.")?;
+        }
+        if let Submission::Planned(tree) = submission {
+            insert_one(
+                &tx,
+                "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path, git_dir)
+                 SELECT p.run_id, p.profile, p.revision, p.digest, p.repository, p.base, ?, ?
+                 FROM plans p JOIN planning_attempts a USING (run_id, profile, checkout, repository, base)
+                 WHERE p.run_id=? AND p.revision=1 AND a.tool='codex'",
+                params![tree.path.to_str(), tree.git_dir, id.to_string()],
+            ).context("Cannot bind the planning checkout. No plan was submitted.")?;
         }
         tx.commit().context("Cannot save the plan. Check status.")?;
         Ok(self.summary(id, revision, "pending", workflow))
@@ -378,7 +443,19 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read worktree state.")?;
+        let planned = has_table(&snapshot, "planning_attempts")?
+            && snapshot
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM planning_attempts WHERE run_id=?)",
+                    [plan.id.to_string()],
+                    |row| row.get::<_, bool>(0),
+                )
+                .context("Cannot check the planning attempt.")?;
+        // Live planning and its verified checkout are saved together. Never
+        // interpret a lost registration as permission to create a fresh one.
+        let missing = "The planning checkout registration is missing. Check the saved run.";
         if !has_table(&snapshot, "worktrees")? {
+            ensure!(!planned, missing);
             return Ok(WorktreeState::Unprepared);
         }
         let record = snapshot
@@ -405,8 +482,10 @@ impl Store {
             .optional()
             .context("Cannot read worktree state.")?;
         let Some((matches, saved, git_dir)) = record else {
+            ensure!(!planned, missing);
             return Ok(WorktreeState::Unprepared);
         };
+        ensure!(!planned || git_dir.is_some(), missing);
         ensure!(
             matches,
             "The worktree reservation differs from the approved plan."
@@ -583,7 +662,7 @@ impl Store {
                AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
              ORDER BY rowid DESC"
         );
-        let summaries = snapshot
+        let mut summaries = snapshot
             .prepare(&sql)
             .context("Cannot query run status.")?
             .query_map(
@@ -622,6 +701,28 @@ impl Store {
                 Ok(summary)
             })
             .collect::<Result<Vec<_>>>()?;
+
+        if has_table(&snapshot, "planning_attempts")? {
+            let mut attempts = snapshot.prepare(
+                "SELECT run_id FROM planning_attempts a WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
+                 AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.run_id=a.run_id AND p.profile=a.profile)
+                 ORDER BY rowid DESC"
+            ).context("Cannot query planning attempts.")?;
+            let ids = attempts
+                .query_map(
+                    params![self.profile.name(), id.map(|v| v.to_string())],
+                    |row| row.get::<_, String>(0),
+                )
+                .context("Cannot read planning attempts.")?;
+            for raw in ids {
+                let id = Uuid::parse_str(&raw.context("Invalid planning attempt.")?)
+                    .context("Invalid planning ID.")?;
+                summaries.push(format!(
+                    "{id}  {}  Codex planning  no plan saved",
+                    self.profile.name()
+                ));
+            }
+        }
 
         if summaries.is_empty() {
             ensure!(id.is_none(), "Unknown run in this profile.");

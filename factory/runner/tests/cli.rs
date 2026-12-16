@@ -2,6 +2,8 @@
 mod change_review;
 #[path = "cli/failover.rs"]
 mod failover;
+#[path = "cli/planning.rs"]
+mod planning;
 #[path = "cli/simulation.rs"]
 mod simulation;
 #[path = "cli/worktree.rs"]

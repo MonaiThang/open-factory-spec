@@ -292,8 +292,9 @@ specialistSkills:
 
 Use the path Grok reports on this machine, including the filename. On
 Windows, single quotes preserve backslashes. Keep real names and sources
-out of Git and setup reports. The Rust runner currently reads only `profile`
-from `settings.yaml`. A successful `init` does not verify skills.
+out of Git and setup reports. The runner uses `profile` and, for live
+enterprise planning, `executables.codex`. A successful `init` does not
+verify skills or launch Codex.
 
 ## 4. Check the requested tools
 
@@ -325,15 +326,19 @@ OpenCode CLI binary for the machine's architecture.
 ### Verify Codex for enterprise use
 
 Read `executables.codex` from `$config/settings.yaml` first. Use its verified
-absolute path, including the filename. Only use the command name `codex`
-when there is no override and the shell finds the right CLI.
+absolute path, including the filename. A broken override stops planning.
+Without an override the runner looks for `codex` in absolute directories
+on `PATH`. On native Windows it requires `codex.exe`. If your shell selects
+an alias, script wrapper or a different version, record the full path of
+the approved executable.
 
 In a Unix shell, set `codexPath='VERIFIED-PATH-OR-COMMAND'` with the
-selected value. Run both checks with the same executable.
+selected value. Run all checks with the same executable.
 
 ```sh
 "$codexPath" --version
 "$codexPath" login status
+"$codexPath" exec --help
 ```
 
 In PowerShell, set `$codexPath = 'VERIFIED-PATH-OR-COMMAND'` with the
@@ -342,6 +347,7 @@ selected value. Use the call operator for paths with spaces.
 ```powershell
 & $codexPath --version
 & $codexPath login status
+& $codexPath exec --help
 ```
 
 If signed out, ask the owner to run `"$codexPath" login` or
@@ -350,9 +356,15 @@ If signed out, ask the owner to run `"$codexPath" login` or
 If the path is stale or the CLI rejects a configured reasoning level,
 check other versions with `type -a codex` in Bash or Zsh, or
 `Get-Command codex -All` in PowerShell. On macOS, also check the app path
-in step 3. Repeat both checks with each candidate's full path. Confirm
+in step 3. Repeat the checks with each candidate's full path. Confirm
 the working path with the owner before updating the private override.
 Preserve the owner's model settings.
+
+Check that `exec` supports `--sandbox read-only`, `--ephemeral`,
+`--disable` and `--output-last-message`. Review any configured hooks and
+MCP servers with the owner before [live planning](README.md#draft-an-enterprise-plan-with-codex).
+Do not run `plan` during setup. It sends a request to Codex and may
+consume credits.
 
 ### Verify the other enterprise tools
 
@@ -541,8 +553,9 @@ git ls-files --error-unmatch factory/SETUP.md factory/runner/Cargo.toml factory/
 
 Expect all tests to pass, a clean working tree and the tracked paths.
 The tests check Warp schema compatibility, profile routes and local plan
-review with disposable repositories. They do not check private settings
-or sign-ins. Report skipped tests. If a suite fails or cannot run,
+review with disposable repositories. On Unix the planner tests use a local
+stand-in for Codex. They do not check private settings or sign-ins.
+Report skipped tests. If a suite fails or cannot run,
 report the reason and mark validation incomplete.
 
 Repeat the permission checks from step 3 for both YAML files. On Unix,
