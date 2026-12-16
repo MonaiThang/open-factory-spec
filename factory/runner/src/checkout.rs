@@ -83,12 +83,15 @@ fn run_git_with_reader<T: Send + 'static>(
 }
 
 fn run_git(command: &mut Command, timeout: Duration) -> Result<String> {
-    run_git_with_reader(command, timeout, |stdout| {
-        const MAX_OUTPUT: u64 = 65536;
-        let text = std::io::read_to_string(stdout.take(MAX_OUTPUT + 1))
-            .context("Git output must be UTF-8.")?;
+    run_git_with_limit(command, timeout, 65536)
+}
+
+fn run_git_with_limit(command: &mut Command, timeout: Duration, limit: u64) -> Result<String> {
+    run_git_with_reader(command, timeout, move |stdout| {
+        let text =
+            std::io::read_to_string(stdout.take(limit + 1)).context("Git output must be UTF-8.")?;
         ensure!(
-            text.len() <= MAX_OUTPUT as usize,
+            text.len() <= limit as usize,
             "Unexpectedly large Git output."
         );
         Ok(text)

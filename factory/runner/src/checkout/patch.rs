@@ -8,7 +8,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use unicode_general_category::{GeneralCategory, get_general_category};
 
-use super::{check_index, git, git_command, run_git, run_git_with_reader, worktree_command};
+use super::{
+    check_index, git, git_command, run_git, run_git_with_limit, run_git_with_reader,
+    worktree_command,
+};
 
 const MAX_PATCH: usize = 64 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -97,7 +100,9 @@ fn regular(mode: &str) -> bool {
 // Request raw modes and the diff in a single Git invocation, with a NUL
 // between the raw records and the exact unified diff.
 fn staged(command: &mut Command, base: &str) -> Result<(BTreeSet<String>, String)> {
-    let result = run_git(
+    // The raw file records precede the bounded patch and can exceed its size
+    // when many small files change. Keep that metadata bounded separately.
+    let result = run_git_with_limit(
         command.env("LC_ALL", "C").args([
             "diff",
             "--cached",
@@ -120,6 +125,7 @@ fn staged(command: &mut Command, base: &str) -> Result<(BTreeSet<String>, String
             "--",
         ]),
         TIMEOUT,
+        (MAX_PATCH * 4) as u64,
     )?;
     let mut files = BTreeSet::new();
     if result.is_empty() {
@@ -425,6 +431,28 @@ mod tests {
             "base\n"
         );
         assert_eq!(snapshot(&source).unwrap(), "");
+    }
+
+    #[test]
+    fn canonical_patch_limit_excludes_raw_git_metadata() {
+        let (_temp, _, sample) = worktree();
+        let sample_diff = apply(&sample, ADD).unwrap();
+        let length = 3 + MAX_PATCH - sample_diff.len();
+        let patch = ADD.replace("+new", &format!("+{}", "a".repeat(length)));
+        assert!(patch.len() < MAX_PATCH);
+
+        let (_temp, _, linked) = worktree();
+        let actual = apply(&linked, &patch).unwrap();
+        assert_eq!(actual.len(), MAX_PATCH);
+        assert_eq!(snapshot(&linked).unwrap(), actual);
+
+        let (_temp, _, linked) = worktree();
+        let oversized = ADD.replace("+new", &format!("+{}", "a".repeat(length + 1)));
+        assert!(oversized.len() < MAX_PATCH);
+        let error = apply(&linked, &oversized).unwrap_err().to_string();
+        assert!(error.contains("exceeds 64 KiB"), "{error}");
+        assert_eq!(snapshot(&linked).unwrap(), "");
+        assert!(!linked.join("new.txt").exists());
     }
 
     #[test]
