@@ -222,6 +222,25 @@ fn approved_skill_is_read_in_the_linked_checkout_and_grok_only_returns_a_patch()
 }
 
 #[test]
+fn specialist_skill_instructions_cannot_be_staged_in_a_patch() {
+    let (fixture, repo) = grok();
+    let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+    reply(
+        &fixture,
+        &PATCH.replace("specialist implementation", INSTRUCTIONS),
+    );
+    let output = fixture.cli(["implement", &id]);
+    assert!(!output.status.success());
+    assert_specialist_private(&fixture, &output);
+    assert!(
+        !fixture
+            .worktree(&repo, &id)
+            .join("specialist-result.txt")
+            .exists()
+    );
+}
+
+#[test]
 fn specialist_skill_identity_must_be_unambiguous_and_bytes_must_match_at_dispatch() {
     let (fixture, repo) = grok();
     let report_path = fixture.home.join("grok-inspection");
@@ -277,6 +296,61 @@ fn trigger_details_must_match_private_approval_and_never_appear_in_a_patch() {
     assert!(!input.contains(SOURCE));
     assert!(
         !fixture
+            .worktree(&repo, &id)
+            .join("specialist-result.txt")
+            .exists()
+    );
+}
+
+#[test]
+fn structured_trigger_keys_and_numbers_cannot_be_staged_in_a_patch() {
+    for leaked in ["synthetic-private-case-reference", "9837421", "caseRef: 7"] {
+        let (fixture, repo) = grok();
+        let settings_path = fixture.config.join("settings.yaml");
+        let mut settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        let mut event = trigger();
+        event["details"] = json!({"synthetic-private-case-reference": 9837421, "caseRef": 7});
+        settings["specialistTriggers"]["enterprise"]["grok-build"] = json!([event]);
+        write_json(&fixture, &settings_path, settings);
+        let selection = json!({"trigger": event}).to_string();
+        let id = approved(&fixture, &repo, &selection, EVENT);
+        reply(
+            &fixture,
+            &PATCH.replace("specialist implementation", leaked),
+        );
+        let output = fixture.cli(["implement", &id]);
+        assert!(
+            !output.status.success(),
+            "Accepted {leaked:?} in the patch."
+        );
+        assert_specialist_private(&fixture, &output);
+        assert!(
+            !fixture
+                .worktree(&repo, &id)
+                .join("specialist-result.txt")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn private_details_matching_git_metadata_or_brief_substrings_do_not_block_the_patch() {
+    let (fixture, repo) = grok();
+    let settings_path = fixture.config.join("settings.yaml");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    let mut event = trigger();
+    event["source"] = json!("git");
+    event["details"] = json!({"summary": "new file mode", "tag": "a"});
+    settings["specialistTriggers"]["enterprise"]["grok-build"] = json!([event]);
+    write_json(&fixture, &settings_path, settings);
+    let selection = json!({"trigger": event}).to_string();
+    let id = approved(&fixture, &repo, &selection, EVENT);
+    let output = fixture.cli(["implement", &id]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        fixture
             .worktree(&repo, &id)
             .join("specialist-result.txt")
             .exists()

@@ -89,30 +89,83 @@ impl Selection {
         Ok(())
     }
 
-    fn appears_in(&self, patch: &str) -> bool {
-        match &self.0 {
-            Approved::Skill { skill, digest } => [&skill.name, &skill.source.path, digest]
-                .into_iter()
-                .any(|value| patch.contains(value)),
-            Approved::Trigger(trigger) => {
-                patch.contains(&trigger.source)
-                    || patch.contains(&trigger.event)
-                    || details_in_patch(&trigger.details, patch)
+    fn appears_in(&self, patch: &str, approved_context: &str) -> bool {
+        patch_content(patch).any(|line| match &self.0 {
+            Approved::Skill { skill, digest } => {
+                [&skill.name, &skill.source.path, digest]
+                    .into_iter()
+                    .any(|value| contains_private_text(line, value))
+                    || approved_context
+                        .lines()
+                        .filter(|value| value.chars().any(char::is_alphanumeric))
+                        .any(|value| contains_private_text(line, value))
             }
-        }
+            Approved::Trigger(trigger) => {
+                contains_private_text(line, &trigger.source)
+                    || contains_private_text(line, &trigger.event)
+                    || details_in_line(&trigger.details, line)
+            }
+        })
     }
 }
 
-fn details_in_patch(details: &Value, patch: &str) -> bool {
+fn patch_content(patch: &str) -> impl Iterator<Item = &str> {
+    let mut in_hunk = false;
+    patch.lines().filter_map(move |line| {
+        if let Some(paths) = line.strip_prefix("diff --git ") {
+            in_hunk = false;
+            return Some(paths);
+        }
+        if line.starts_with("@@ ") {
+            in_hunk = true;
+            return None;
+        }
+        if in_hunk {
+            return line.strip_prefix(['+', '-', ' ']);
+        }
+        line.strip_prefix("--- ")
+            .or_else(|| line.strip_prefix("+++ "))
+            .filter(|path| *path != "/dev/null")
+    })
+}
+
+fn contains_private_text(line: &str, value: &str) -> bool {
+    let value = value.trim();
+    // Brief tokens are common in source code. Require a whole line match
+    // before treating one as copied private text.
+    if value.chars().take(8).count() == 8 {
+        line.contains(value)
+    } else {
+        !value.is_empty() && line.trim() == value
+    }
+}
+
+fn details_in_line(details: &Value, line: &str) -> bool {
     match details {
         Value::String(value) => value
             .lines()
-            .map(str::trim)
-            .any(|line| !line.is_empty() && patch.contains(line)),
-        Value::Array(values) => values.iter().any(|value| details_in_patch(value, patch)),
-        Value::Object(values) => values.values().any(|value| details_in_patch(value, patch)),
+            .any(|value| contains_private_text(line, value)),
+        Value::Number(value) => contains_private_text(line, &value.to_string()),
+        Value::Array(values) => values.iter().any(|value| details_in_line(value, line)),
+        Value::Object(values) => values.iter().any(|(key, value)| {
+            contains_private_text(line, key)
+                || copied_field(line, key, value)
+                || details_in_line(value, line)
+        }),
         _ => false,
     }
+}
+
+fn copied_field(line: &str, key: &str, value: &Value) -> bool {
+    let line = line.trim().trim_matches(['{', '}', ',']);
+    let Some((field, text)) = line.split_once(':') else {
+        return false;
+    };
+    field.trim().trim_matches(['"', '\'']) == key
+        && (text.trim() == value.to_string()
+            || value
+                .as_str()
+                .is_some_and(|value| text.trim().trim_matches(['"', '\'']) == value))
 }
 
 pub fn select(settings: &Settings, checkout: &Path, selection: &Path) -> Result<Selection> {
@@ -192,7 +245,7 @@ pub fn dispatch(
         "Grok Build did not return a unified Git patch."
     );
     ensure!(
-        !selection.appears_in(&text),
+        !selection.appears_in(&text, &approved_context),
         "The specialist patch contains private selection data."
     );
     Ok(patch)
