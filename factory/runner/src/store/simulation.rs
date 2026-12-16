@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, named_params, params};
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use super::{Plan, Store, has_table, insert_one};
 use crate::failover::{Contributors, Dispatch};
@@ -11,6 +12,23 @@ use crate::worktree::Prepared;
 struct History {
     current: Option<(Dispatch, String)>,
     contributors: Contributors,
+}
+
+// A rehearsal fixes the mode for the entire run. Older databases can
+// contain simulated patches without a separate dispatch record.
+pub(super) fn exists(db: &Connection, id: Uuid) -> Result<bool> {
+    for table in ["simulation_dispatches", "simulations"] {
+        if has_table(db, table)?
+            && db.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE run_id=?)"),
+                [id.to_string()],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 // Only attempts without a patch can have an implementation stop.
@@ -92,7 +110,7 @@ fn history(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
         );
         let dispatch: Dispatch =
             serde_yaml_ng::from_str(&attempts).context("Cannot decode simulated attempts.")?;
-        dispatch.validate(profile)?;
+        dispatch.validate(profile, plan.specialist.is_some())?;
         history.contributors.include(Some(&dispatch));
         if revision == plan.revision {
             ensure!(
@@ -118,6 +136,10 @@ fn history(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
 }
 
 impl Store {
+    pub fn has_simulation(&self, id: Uuid) -> Result<bool> {
+        exists(&self.db, id)
+    }
+
     pub fn simulation(&self, plan: &Plan, tree: &Prepared) -> Result<Option<Report>> {
         let snapshot = self
             .db
@@ -245,6 +267,10 @@ impl Store {
             .context("Cannot open simulation storage.")?;
         tx.execute_batch(include_str!("../schema.sql"))
             .context("Cannot initialise simulation storage.")?;
+        ensure!(
+            !super::live::exists(&tx, plan.id)?,
+            "Start a separate workflow for a rehearsal."
+        );
         let inserted = tx
             .execute(
                 "INSERT INTO simulation_dispatches (run_id, revision, attempts, attempts_sha256)

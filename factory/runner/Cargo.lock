@@ -297,6 +297,7 @@ dependencies = [
  "nix",
  "regex",
  "rusqlite",
+ "rustversion",
  "serde",
  "serde_json",
  "serde_yaml_ng",

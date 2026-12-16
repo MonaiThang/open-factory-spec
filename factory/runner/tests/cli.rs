@@ -2,6 +2,10 @@
 mod change_review;
 #[path = "cli/failover.rs"]
 mod failover;
+#[path = "cli/planning.rs"]
+mod planning;
+#[path = "cli/research.rs"]
+mod research;
 #[path = "cli/simulation.rs"]
 mod simulation;
 #[path = "cli/worktree.rs"]
@@ -466,6 +470,41 @@ fn workflow_does_not_enrol_legacy_approvals_or_cross_profiles() {
     assert!(!hidden.status.success());
     assert!(text(&hidden.stderr).contains("Unknown run"));
     assert!(hidden.stdout.is_empty());
+}
+
+#[test]
+fn resume_distinguishes_unsaved_attempts_only_in_the_current_profile() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let db = fixture.enterprise_db();
+    let id = uuid::Uuid::new_v4().to_string();
+    let expect_unknown = || {
+        let output = fixture.cli(["resume", &id]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(text(&output.stderr).trim(), "Unknown run in this profile.");
+    };
+    expect_unknown();
+    // Planning records the attempt before creating a worktree or calling a CLI.
+    db.execute(
+        "INSERT INTO planning_attempts
+         (run_id, profile, tool, checkout, repository, base, request_sha256)
+         VALUES (?, 'enterprise', 'codex', 'checkout', 'github/acme/demo', ?, ?)",
+        rusqlite::params![&id, "a".repeat(40), "b".repeat(64)],
+    )
+    .unwrap();
+    let resume = fixture.cli(["resume", &id]);
+    assert!(!resume.status.success());
+    assert!(resume.stdout.is_empty());
+    assert!(text(&resume.stderr).contains("No plan saved"));
+
+    db.execute("UPDATE planning_attempts SET profile='experiment'", [])
+        .unwrap();
+    expect_unknown();
+    db.execute_batch("DROP TABLE planning_fallbacks; DROP TABLE planning_attempts;")
+        .unwrap();
+    expect_unknown();
+    assert!(!db.table_exists(None, "planning_attempts").unwrap());
 }
 
 #[test]
@@ -1198,13 +1237,19 @@ impl Terminal {
     // Drain terminal output even when a completed review exits without a
     // prompt. A full pseudo-terminal buffer would block the writer.
     fn read_until(&mut self, prompt: bool) {
+        self.read_until_suffix(if prompt { Some(b"stop > ") } else { None });
+    }
+
+    fn read_until_suffix(&mut self, suffix: Option<&[u8]>) {
         use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
         use std::io::Read;
         use std::os::fd::AsFd;
         use std::time::{Duration, Instant};
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !prompt || !self.output.ends_with(b"stop > ") {
+        // A verification gate rechecks Git registration and staged files
+        // several times. Allow concurrent CLI tests to finish those reads.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while suffix.is_none_or(|suffix| !self.output.ends_with(suffix)) {
             let mut descriptors = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
@@ -1214,7 +1259,8 @@ impl Terminal {
             );
             // A parallel child can inherit the slave before we duplicate it.
             // Once our child exits, drain queued bytes without waiting for EOF.
-            let exited = !prompt && self.child.try_wait().expect("check review exit").is_some();
+            let exited =
+                suffix.is_none() && self.child.try_wait().expect("check review exit").is_some();
             let timeout = if exited {
                 PollTimeout::ZERO
             } else {
@@ -1230,8 +1276,8 @@ impl Terminal {
             let mut buffer = [0; 8192];
             let count = match self.master.read(&mut buffer) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Ok(0) if !prompt => break,
-                Err(e) if !prompt && e.raw_os_error() == Some(nix::libc::EIO) => break,
+                Ok(0) if suffix.is_none() => break,
+                Err(e) if suffix.is_none() && e.raw_os_error() == Some(nix::libc::EIO) => break,
                 result => result.expect("read terminal"),
             };
             assert!(
@@ -1252,7 +1298,7 @@ impl Terminal {
         use wait_timeout::ChildExt;
         self.read_until(false);
         self.child
-            .wait_timeout(std::time::Duration::from_secs(5))
+            .wait_timeout(std::time::Duration::from_secs(30))
             .unwrap()
             .expect("review timed out")
     }

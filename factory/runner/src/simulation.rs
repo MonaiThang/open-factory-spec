@@ -112,7 +112,7 @@ impl Report {
             Dispatch::summary,
         );
         format!(
-            "Simulation only. No agent ran.\n{attempts}\n{}",
+            "Simulation only. No agent ran during this rehearsal.\n{attempts}\n{}",
             self.contributors.summary()
         )
     }
@@ -162,7 +162,7 @@ pub fn run(
         return Ok(saved);
     }
 
-    let dispatch = Dispatch::simulate(settings.profile, outcomes)?;
+    let dispatch = Dispatch::simulate(settings.profile, plan.specialist.is_some(), outcomes)?;
     let check = if dispatch.produced_patch() {
         let patch = implement(plan);
         let exit_code = checkout::check_patch(&tree.path, &patch)?;

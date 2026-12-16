@@ -1,12 +1,21 @@
-//! Local plan review and workflow recovery. No operation dispatches a worker.
+//! Explicit worker commands dispatch live agents. Recovery never replays them.
 
 mod change_review;
 mod checkout;
+mod checks;
+mod delivery;
 mod failover;
+mod independent;
+mod live;
+mod planning;
 mod private;
+mod research;
 mod settings;
 mod simulation;
+mod specialist;
 mod store;
+mod verification;
+mod worker;
 mod worktree;
 
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -22,7 +31,7 @@ use uuid::Uuid;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Review local factory plans and resume saved workflows"
+    about = "Draft and review factory plans and resume saved workflows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -33,6 +42,36 @@ struct Cli {
 enum Command {
     /// Check the registered repositories and initialise private SQLite state.
     Init,
+    /// Search internal sources with Rovo Dev. May consume credits.
+    Research {
+        #[arg(long)]
+        question: PathBuf,
+        #[arg(long)]
+        jira: Option<String>,
+    },
+    /// Read private dated sources and findings in a terminal.
+    Findings { id: Uuid },
+    /// Approve a local commit on a new branch and prepare a private draft PR.
+    Deliver {
+        run_id: Uuid,
+        #[arg(long)]
+        proposal: PathBuf,
+    },
+    /// Reopen a local commit summary and private draft PR.
+    Handoff { run_id: Uuid },
+    /// Request an enterprise plan from Codex with Claude Code as a fallback.
+    Plan {
+        checkout: PathBuf,
+        /// Private request file outside Git. The resulting plan requires terminal review.
+        #[arg(long)]
+        request: PathBuf,
+        /// Include the cited findings from an earlier enterprise search.
+        #[arg(long)]
+        research: Option<Uuid>,
+        /// Private YAML selecting one approved Grok skill or trigger event.
+        #[arg(long)]
+        specialist: Option<PathBuf>,
+    },
     /// Save the first plan for a registered checkout.
     Start {
         checkout: PathBuf,
@@ -46,9 +85,12 @@ enum Command {
     Status { run_id: Option<Uuid> },
     /// Review a pending plan or stop an outstanding revision request in a terminal.
     Review { run_id: Uuid },
-    /// Review a simulated patch, stop a paused implementation or close a change revision request.
+    /// Review the staged change or reopen a saved real or simulated decision.
     ReviewChange {
         run_id: Uuid,
+        /// Request independent review of a verified live change. May consume credits.
+        #[arg(long, conflicts_with = "outcomes")]
+        agent: bool,
         /// Rehearse reviewer outcomes in eligible route order.
         #[arg(long, value_delimiter = ',')]
         outcomes: Vec<failover::Outcome>,
@@ -57,6 +99,15 @@ enum Command {
     Resume { run_id: Uuid },
     /// Prepare or verify a detached worktree for an approved workflow.
     Prepare { run_id: Uuid },
+    /// Request and stage a real patch for an approved workflow. May consume credits.
+    Implement { run_id: Uuid },
+    /// Review and run the required repository checks on a copy of the staged files.
+    Verify {
+        run_id: Uuid,
+        /// Private YAML list of required check names and argument arrays.
+        #[arg(long)]
+        checks: Option<PathBuf>,
+    },
     /// Check a simulated patch without applying it or calling an agent.
     Simulate {
         run_id: Uuid,
@@ -64,11 +115,15 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         outcomes: Vec<failover::Outcome>,
     },
-    /// Submit a replacement after the owner requested a revision.
+    /// Supply a replacement plan or ask a planner to revise it using saved feedback.
     Revise {
         run_id: Uuid,
+        /// Private replacement plan file.
+        #[arg(long, required_unless_present = "agent", conflicts_with = "agent")]
+        plan: Option<PathBuf>,
+        /// Send the current plan and feedback to an enterprise planner. May consume credits.
         #[arg(long)]
-        plan: PathBuf,
+        agent: bool,
     },
 }
 
@@ -94,6 +149,28 @@ fn run(command: Command) -> Result<()> {
                 settings.profile.name()
             )
         }
+        Command::Research { question, jira } => {
+            research::run(&settings, &question, jira.as_deref())?
+        }
+        Command::Findings { id } => {
+            ensure!(
+                io::stdin().is_terminal() && io::stdout().is_terminal(),
+                "Findings require a private terminal."
+            );
+            return show_status(&[research::read(&settings, id)?]);
+        }
+        Command::Plan {
+            checkout,
+            request,
+            research,
+            specialist,
+        } => planning::run(
+            &settings,
+            &checkout,
+            &request,
+            research,
+            specialist.as_deref(),
+        )?,
         Command::Start {
             checkout,
             plan,
@@ -101,6 +178,16 @@ fn run(command: Command) -> Result<()> {
         } => {
             let target = settings.target(&checkout)?;
             Store::open(&settings, false)?.start(&target, &plan, workflow)?
+        }
+        Command::Deliver { run_id, proposal } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            delivery::deliver(&settings, &mut store, &plan, &proposal)?
+        }
+        Command::Handoff { run_id } => {
+            let store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            return delivery::handoff(&settings, &store, &plan);
         }
         Command::Status { run_id } => {
             let summaries = Store::open(&settings, false)?.status(run_id)?;
@@ -116,6 +203,16 @@ fn run(command: Command) -> Result<()> {
                 tree.summary(&plan)
             )
         }
+        Command::Verify { run_id, checks } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            verification::run(&settings, &mut store, &plan, checks.as_deref())?
+        }
+        Command::Implement { run_id } => {
+            let mut store = Store::open(&settings, false)?;
+            let plan = store.latest(run_id)?;
+            live::implement(&settings, &mut store, &plan)?
+        }
         Command::Simulate { run_id, outcomes } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
@@ -124,9 +221,24 @@ fn run(command: Command) -> Result<()> {
             ensure!(result.passed(), "{summary}");
             summary
         }
-        Command::ReviewChange { run_id, outcomes } => {
+        Command::ReviewChange {
+            run_id,
+            outcomes,
+            agent,
+        } => {
             let mut store = Store::open(&settings, false)?;
             let plan = store.latest(run_id)?;
+            if store.has_live(run_id)? {
+                ensure!(
+                    outcomes.is_empty(),
+                    "Rehearsal outcomes cannot be used with real changes."
+                );
+                return independent::run(&settings, &mut store, &plan, agent);
+            }
+            ensure!(
+                !agent,
+                "Implement and verify a real change before requesting live review."
+            );
             return change_review::run(&settings, &mut store, &plan, &outcomes);
         }
         Command::Review { run_id } | Command::Resume { run_id } => {
@@ -137,11 +249,25 @@ fn run(command: Command) -> Result<()> {
             }
             return review(&settings, &mut store, plan);
         }
-        Command::Revise { run_id, plan } => {
+        Command::Revise {
+            run_id,
+            agent: true,
+            ..
+        } => {
+            let mut store = Store::open(&settings, false)?;
+            let previous = store.latest(run_id)?;
+            planning::revise(&settings, &mut store, &previous)?
+        }
+        Command::Revise { run_id, plan, .. } => {
+            let plan = plan.context("Supply --plan or --agent.")?;
             let mut store = Store::open(&settings, false)?;
             let previous = store.latest(run_id)?;
             if previous.workflow && previous.state == "approved" {
-                let tree = simulation::prepared(&settings, &store, &previous)?;
+                let tree = if store.has_live(run_id)? {
+                    worktree::live_checkout(&settings, &store, &previous)?.0
+                } else {
+                    simulation::prepared(&settings, &store, &previous)?
+                };
                 store.revise_change(&previous, &tree, &plan)?
             } else {
                 ensure!(
@@ -164,6 +290,19 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     );
     let checkpoint = match plan.state.as_str() {
         "pending" | "revision_requested" => return review(settings, store, plan),
+        "approved" if store.has_live(plan.id)? => {
+            let (_, history, source_current) = worktree::live_checkpoint(settings, store, &plan)?;
+            let summary = match history.current {
+                Some(change) => change.summary(),
+                None if source_current => "Ready for implementation.".into(),
+                None => "This revision has no live implementation.".into(),
+            };
+            if source_current {
+                summary
+            } else {
+                format!("{}\n{summary}", independent::HISTORY_NOTICE)
+            }
+        }
         "approved" => match worktree::checkpoint(settings, store, &plan)? {
             worktree::Checkpoint::Paused(reason) => reason.to_owned(),
             worktree::Checkpoint::Historical(tree) => {
@@ -172,10 +311,14 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             }
             worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
                 Some(result) => result.summary(),
-                None => {
-                    "Isolated worktree ready. Run simulate to rehearse a change. No agent has run."
-                        .to_owned()
-                }
+                None if store.has_simulation(plan.id)? => format!(
+                    "Isolated worktree ready. Run simulate {} to rehearse this revision. Live changes require a separate workflow.",
+                    plan.id
+                ),
+                None => format!(
+                    "Isolated worktree ready. Run implement {} for a live change. Use a separate workflow for rehearsal.",
+                    plan.id
+                ),
             },
         },
         "stopped" => "This workflow is closed.".to_owned(),
@@ -269,7 +412,10 @@ fn ask_decision(
                 !feedback.trim().is_empty(),
                 "Revision feedback is required. No decision recorded."
             );
-            Ok(Decision::Revise(feedback.trim().to_owned()))
+            let feedback = store::display_text(feedback.trim().as_bytes()).context(
+                "Use feedback up to 64 KiB without control or invisible characters. No decision recorded.",
+            )?;
+            Ok(Decision::Revise(feedback))
         }
         _ => anyhow::bail!("No decision recorded."),
     }
@@ -293,6 +439,13 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
         plan.digest()
     )
     .context("Cannot display the saved plan.")?;
+    if let Some(selection) = &plan.specialist {
+        writeln!(
+            output,
+            "Approval includes this specialist selection.\n{}\n",
+            selection.description()
+        )?;
+    }
     if plan.state != "pending" {
         show_decision(&mut output, &plan)?;
         if plan.state != "revision_requested" {
@@ -320,6 +473,9 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             "The selected profile changed. No decision recorded."
         );
         current.verify_target(&plan.target)?;
+        if matches!(decision, Decision::Approve) && plan.workflow {
+            worktree::verify_before_approval(store, &plan)?;
+        }
     }
     let confirmation = store.decide(&plan, decision)?;
     confirm(&confirmation);

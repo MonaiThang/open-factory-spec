@@ -1,3 +1,5 @@
+pub mod patch;
+
 use std::collections::BTreeSet;
 use std::env;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -180,6 +182,69 @@ fn worktree_command(root: &Path) -> Result<Command> {
     Ok(command_with_overrides(root, &worktree_overrides(root)?))
 }
 
+pub fn create_commit(path: &Path, tree: &str, base: &str, title: &str) -> Result<String> {
+    use std::io::Seek;
+    let mut input = tempfile::tempfile()?;
+    writeln!(input, "{title}")?;
+    input.rewind()?;
+    let oid = run_git(
+        worktree_command(path)?
+            .args([
+                "-c",
+                "i18n.commitEncoding=UTF-8",
+                "commit-tree",
+                tree,
+                "-p",
+                base,
+                "-F",
+                "-",
+            ])
+            .stdin(input),
+        Duration::from_secs(60),
+    )
+    .context("Cannot create the approved local commit. Check the Git identity.")?;
+    let oid = oid.trim_end();
+    ensure!(
+        oid.len() == base.len() && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid commit identifier."
+    );
+    Ok(oid.to_owned())
+}
+
+pub fn branch_available(path: &Path, branch: &str) -> Result<bool> {
+    // An existing parent ref such as refs/heads/issue also prevents
+    // creating refs/heads/issue/example, even when packed.
+    for (end, _) in branch.match_indices('/') {
+        let parent = format!("refs/heads/{}", &branch[..end]);
+        let mut child = git_command(path)
+            .args(["show-ref", "--verify", "--quiet", &parent])
+            .spawn()?;
+        match wait_for_git(&mut child, Duration::from_secs(15))?.code() {
+            Some(0) => return Ok(false),
+            Some(1) => {}
+            _ => bail!("Cannot verify parent branch names."),
+        }
+    }
+    let refs = run_git(
+        git_command(path).args([
+            "for-each-ref",
+            "--format=%(refname)",
+            &format!("refs/heads/{branch}"),
+        ]),
+        Duration::from_secs(15),
+    )?;
+    Ok(refs.is_empty())
+}
+
+pub fn create_branch(path: &Path, branch: &str, oid: &str) -> Result<()> {
+    run_git(
+        worktree_command(path)?.args(["branch", "--no-track", "--", branch, oid]),
+        Duration::from_secs(15),
+    )
+    .context("Cannot create the local branch. Inspect its name and handoff before continuing.")?;
+    Ok(())
+}
+
 pub fn add_worktree(target: &Target, path: &Path, lock: &std::fs::File) -> Result<()> {
     let destination = path.to_str().context("Worktree path must be UTF-8.")?;
     // Pass the locked file as empty stdin so Git retains a handle if the
@@ -298,16 +363,30 @@ fn status_command(path: &Path, overrides: &BTreeSet<String>) -> Command {
     command
 }
 
-fn validate_status(status: &str) -> Result<()> {
-    ensure!(
-        status.is_empty(),
-        "The worktree has local changes. Inspect it before continuing."
-    );
+#[derive(Clone, Copy)]
+enum AllowedStatus {
+    Clean,
+    Staged,
+}
+
+fn validate_status(status: &str, allowed: AllowedStatus) -> Result<()> {
+    match allowed {
+        AllowedStatus::Clean => ensure!(
+            status.is_empty(),
+            "The worktree has local changes. Inspect it before continuing."
+        ),
+        AllowedStatus::Staged => ensure!(
+            status
+                .split_terminator('\0')
+                .all(|entry| matches!(entry.as_bytes(), [b'A' | b'D' | b'M', b' ', ..])),
+            "The worktree has unstaged, untracked, ignored or unsupported changes."
+        ),
+    }
     Ok(())
 }
 
 // The verified run directory is private even when the system temporary
-// directory is shared. Git can write tracked names here.
+// directory is shared. Git can write tracked names and patch objects here.
 fn worktree_scratch(path: &Path) -> Result<tempfile::TempDir> {
     let run = path.parent().context("Missing worktree parent.")?;
     let mut builder = tempfile::Builder::new();
@@ -322,7 +401,7 @@ fn worktree_scratch(path: &Path) -> Result<tempfile::TempDir> {
         .context("Cannot prepare private Git storage.")
 }
 
-pub fn check_clean(path: &Path) -> Result<()> {
+fn check_worktree_status(path: &Path, allowed: AllowedStatus) -> Result<()> {
     use std::io::{BufWriter, Seek};
 
     let overrides = worktree_overrides(path)?;
@@ -330,7 +409,7 @@ pub fn check_clean(path: &Path) -> Result<()> {
     let original = run_git(&mut status_command(path, &overrides), timeout)?;
     // The original index can contain intent-to-add or conflict entries that a
     // reconstructed index would not preserve.
-    validate_status(&original)?;
+    validate_status(&original, allowed)?;
 
     // Git's cached size and timestamps can miss a same-size edit within
     // one second. Rebuild just the modes, object IDs and raw paths so Git
@@ -367,7 +446,11 @@ pub fn check_clean(path: &Path) -> Result<()> {
     let mut status = status_command(path, &overrides);
     status.env("GIT_INDEX_FILE", fresh);
     let fresh_status = run_git(&mut status, timeout)?;
-    validate_status(&fresh_status)
+    validate_status(&fresh_status, allowed)
+}
+
+pub fn check_clean(path: &Path) -> Result<()> {
+    check_worktree_status(path, AllowedStatus::Clean)
 }
 
 // Only the built-in simulator supplies this small patch. The check reads

@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -10,12 +10,17 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 use uuid::Uuid;
 
 use crate::checkout::Target;
+use crate::failover::Outcome;
 use crate::private;
 use crate::settings::{Profile, Settings};
 use crate::worktree::{self, Prepared};
 
 mod change;
+pub mod live;
+mod revision;
 mod simulation;
+
+pub use revision::Revision;
 
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -25,13 +30,85 @@ pub enum Decision {
     Stop,
 }
 
+fn read_specialist(db: &Connection, id: Uuid) -> Result<Option<crate::specialist::Selection>> {
+    if !has_table(db, "planning_attempts")? {
+        return Ok(None);
+    }
+    let marker: Option<String> = db
+        .query_row(
+            "SELECT tool FROM planning_attempts WHERE run_id=?",
+            [id.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let selection: Option<(String, String)> = if has_table(db, "specialist_runs")? {
+        db.query_row(
+            "SELECT selection,digest FROM specialist_runs WHERE run_id=?",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    let required = marker.as_deref() == Some("codex-specialist");
+    ensure!(
+        required == selection.is_some(),
+        "Missing or unexpected specialist selection."
+    );
+    selection
+        .map(|(body, saved)| {
+            ensure!(
+                digest(format!("{id}\0{body}").as_bytes()) == saved,
+                "The specialist selection changed."
+            );
+            serde_json::from_str(&body).context("Invalid specialist selection.")
+        })
+        .transpose()
+}
+
+impl Store {
+    pub fn bind_specialist(
+        &mut self,
+        id: Uuid,
+        selection: &crate::specialist::Selection,
+    ) -> Result<()> {
+        let body = serde_json::to_string(selection)?;
+        let hash = digest(format!("{id}\0{body}").as_bytes());
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE planning_attempts SET tool='codex-specialist'
+            WHERE run_id=?1 AND profile='enterprise' AND tool='codex'
+            AND NOT EXISTS(SELECT 1 FROM plans WHERE run_id=?1)",
+            [id.to_string()],
+        )?;
+        ensure!(changed == 1, "Cannot bind the approved specialist route.");
+        insert_one(
+            &tx,
+            "INSERT INTO specialist_runs(run_id,selection,digest) VALUES(?,?,?)",
+            params![id.to_string(), body, hash],
+        )?;
+        tx.commit().context("Cannot save the specialist selection.")
+    }
+}
+
 pub enum WorktreeState {
     Unprepared,
     Preparing(PathBuf),
     Ready(Prepared),
 }
 
+enum Submission<'a> {
+    Manual,
+    Planned(&'a Prepared, Option<Outcome>),
+    ChangeRevision(&'a Plan, &'a Prepared),
+    AgentRevision(&'a Plan, &'a Prepared, &'a Revision, Option<Outcome>),
+}
+
 pub struct Plan {
+    pub specialist: Option<crate::specialist::Selection>,
     pub id: Uuid,
     pub revision: i64,
     pub workflow: bool,
@@ -44,8 +121,17 @@ pub struct Plan {
     digest: String,
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn read_document(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    private::open_plan(path)?
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .context("Cannot read the private file.")?;
+    Ok(bytes)
 }
 
 // Keep the BOM and line endings in the saved bytes and their digest.
@@ -104,7 +190,7 @@ impl Plan {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
     profile: Profile,
 }
 
@@ -128,6 +214,28 @@ fn has_table(db: &Connection, table: &str) -> Result<bool> {
     .context("Cannot check the private database schema.")
 }
 
+fn planning_profile(db: &Connection, id: Uuid) -> Result<Option<String>> {
+    if !has_table(db, "planning_attempts")? {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT profile FROM planning_attempts WHERE run_id=?",
+        [id.to_string()],
+        |row| row.get(0),
+    )
+    .optional()
+    .context("Cannot check the planning attempt.")
+}
+
+// Never include arbitrary database content in public status output.
+fn fallback_summary(stage: &str, reason: &str) -> Result<String> {
+    ensure!(
+        matches!(reason, "unavailable" | "transient-error"),
+        "Unknown planning fallback reason."
+    );
+    Ok(format!("  {stage}  codex {reason} -> claude-code"))
+}
+
 impl Store {
     pub fn open(settings: &Settings, initialise: bool) -> Result<Self> {
         let profile = settings.profile;
@@ -145,7 +253,91 @@ impl Store {
     }
 
     pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
-        self.submit(Uuid::new_v4(), 1, target, path, workflow, None)
+        self.submit(
+            Uuid::new_v4(),
+            1,
+            target,
+            read_document(path)?,
+            workflow,
+            Submission::Manual,
+        )
+    }
+
+    pub fn begin_planning(&mut self, target: &Target, request: &[u8]) -> Result<Uuid> {
+        let id = Uuid::new_v4();
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open planning storage.")?;
+        tx.execute_batch(include_str!("schema.sql"))
+            .context("Cannot initialise planning storage.")?;
+        insert_one(
+            &tx,
+            "INSERT INTO planning_attempts
+             (run_id, profile, tool, checkout, repository, base, request_sha256)
+             VALUES (?, ?, 'codex', ?, ?, ?, ?)",
+            params![
+                id.to_string(),
+                self.profile.name(),
+                target.path,
+                target.repository,
+                target.base,
+                digest(request)
+            ],
+        )
+        .context("Cannot record the planning attempt.")?;
+        tx.commit().context("Cannot save the planning attempt.")?;
+        Ok(id)
+    }
+
+    pub fn begin_fallback(
+        &mut self,
+        id: Uuid,
+        target: &Target,
+        request: &[u8],
+        reason: Outcome,
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("Cannot open planning storage.")?;
+        insert_one(
+            &tx,
+            "INSERT INTO planning_fallbacks (run_id, tool, reason)
+             SELECT run_id, 'claude-code', ?1 FROM planning_attempts
+             WHERE run_id=?2 AND profile=?3 AND tool IN ('codex','codex-specialist') AND checkout=?4
+               AND repository=?5 AND base=?6 AND request_sha256=?7
+               AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2)",
+            params![
+                reason.name(),
+                id.to_string(),
+                self.profile.name(),
+                target.path,
+                target.repository,
+                target.base,
+                digest(request)
+            ],
+        )
+        .context("Cannot record the planning fallback. Claude Code was not started.")?;
+        tx.commit().context("Cannot save the planning fallback.")
+    }
+
+    pub fn submit_planned(
+        &mut self,
+        id: Uuid,
+        target: &Target,
+        bytes: Vec<u8>,
+        tree: &Prepared,
+        fallback: Option<Outcome>,
+    ) -> Result<String> {
+        self.submit(
+            id,
+            1,
+            target,
+            bytes,
+            true,
+            Submission::Planned(tree, fallback),
+        )
     }
 
     pub fn revise(&mut self, previous: &Plan, path: &Path) -> Result<String> {
@@ -153,9 +345,9 @@ impl Store {
             previous.id,
             previous.revision + 1,
             &previous.target,
-            path,
+            read_document(path)?,
             previous.workflow,
-            None,
+            Submission::Manual,
         )
     }
 
@@ -169,9 +361,9 @@ impl Store {
             previous.id,
             previous.revision + 1,
             &previous.target,
-            path,
+            read_document(path)?,
             true,
-            Some((previous, tree)),
+            Submission::ChangeRevision(previous, tree),
         )
     }
 
@@ -180,31 +372,36 @@ impl Store {
         id: Uuid,
         revision: i64,
         target: &Target,
-        path: &Path,
+        bytes: Vec<u8>,
         workflow: bool,
-        change_request: Option<(&Plan, &Prepared)>,
+        submission: Submission<'_>,
     ) -> Result<String> {
-        let mut bytes = Vec::new();
-        private::open_plan(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .context("Cannot read plan file.")?;
         display_text(&bytes)?;
+        let mut summary = self.summary(id, revision, "pending", workflow);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open plan storage for update.")?;
-        let predecessor = if let Some((previous, tree)) = change_request {
-            let report = change::current(&tx, self.profile, previous, tree)?;
-            ensure!(
-                report
-                    .change
-                    .is_some_and(|review| review.state == "revision_requested"),
-                "A new plan requires a revision request."
-            );
-            "approved"
-        } else {
-            "revision_requested"
+        let predecessor = match submission {
+            Submission::ChangeRevision(previous, tree) if live::exists(&tx, previous.id)? => {
+                live::requested(&tx, self.profile, previous, tree)?;
+                "approved"
+            }
+            Submission::ChangeRevision(previous, tree) => {
+                let report = change::current(&tx, self.profile, previous, tree)?;
+                ensure!(
+                    report
+                        .change
+                        .is_some_and(|review| review.state == "revision_requested"),
+                    "A new plan requires a revision request."
+                );
+                "approved"
+            }
+            Submission::AgentRevision(previous, tree, attempt, fallback) => {
+                revision::check(&tx, self.profile, previous, tree, attempt, fallback)?;
+                previous.state.as_str()
+            }
+            _ => "revision_requested",
         };
         // A stop can win while the replacement is being read. Check the
         // predecessor in the same write that claims the next revision.
@@ -241,7 +438,6 @@ impl Store {
                 .execute(
                     "UPDATE worktrees SET revision=?1, digest=?2
                  WHERE run_id=?3 AND revision=?1-1 AND profile=?4 AND repository=?5 AND base=?6
-                   AND git_dir IS NOT NULL
                    AND digest=(SELECT digest FROM plans WHERE run_id=?3 AND revision=?1-1)",
                     params![
                         revision,
@@ -254,8 +450,11 @@ impl Store {
                 )
                 .context("Cannot retain the worktree for the new revision.")?;
             ensure!(
-                change_request.is_none() || updated == 1,
-                "The reviewed worktree changed."
+                !matches!(
+                    submission,
+                    Submission::ChangeRevision(..) | Submission::AgentRevision(..)
+                ) || updated == 1,
+                "The registered worktree changed."
             );
         }
         if revision == 1 && workflow {
@@ -270,8 +469,30 @@ impl Store {
             )
             .context("Cannot save workflow. No plan was submitted.")?;
         }
+        if let Submission::Planned(tree, fallback) = submission {
+            insert_one(
+                &tx,
+                "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path, git_dir)
+                 SELECT p.run_id, p.profile, p.revision, p.digest, p.repository, p.base, ?, ?
+                 FROM plans p JOIN planning_attempts a USING (run_id, profile, checkout, repository, base)
+                 LEFT JOIN planning_fallbacks f ON f.run_id=p.run_id
+                 WHERE p.run_id=? AND p.revision=1 AND a.tool IN ('codex','codex-specialist') AND f.reason IS ?",
+                params![tree.path.to_str(), tree.git_dir, id.to_string(), fallback.map(Outcome::name)],
+            ).context("Cannot bind the planning checkout. No plan was submitted.")?;
+            if let Some(reason) = fallback {
+                summary.push_str(&fallback_summary("initial planning", &reason.name())?);
+            }
+        }
+        if let Submission::AgentRevision(previous, _, attempt, fallback) = submission {
+            revision::save(&tx, previous, attempt, &digest(&bytes), fallback)?;
+            summary.push_str(&revision::summary(
+                previous.revision,
+                fallback.map(Outcome::name).as_deref(),
+                true,
+            )?);
+        }
         tx.commit().context("Cannot save the plan. Check status.")?;
-        Ok(self.summary(id, revision, "pending", workflow))
+        Ok(summary)
     }
 
     // The first workflow may add the table concurrently. Read the schema and
@@ -291,7 +512,8 @@ impl Store {
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
         let (snapshot, workflow) = self.plan_snapshot()?;
-        snapshot
+        let specialist = read_specialist(&snapshot, id)?;
+        let plan = snapshot
             .query_row(
                 &format!(
                     "SELECT p.*, {workflow} AS workflow FROM plans p
@@ -300,6 +522,7 @@ impl Store {
                 params![self.profile.name(), id.to_string()],
                 |row| {
                     Ok(Plan {
+                        specialist,
                         id,
                         revision: row.get("revision")?,
                         workflow: row.get("workflow")?,
@@ -322,8 +545,16 @@ impl Store {
                 },
             )
             .optional()
-            .context("Cannot read the private database.")?
-            .context("Unknown run in this profile.")
+            .context("Cannot read the private database.")?;
+        match plan {
+            Some(plan) => Ok(plan),
+            None if planning_profile(&snapshot, id)?.as_deref() == Some(self.profile.name()) => {
+                bail!(
+                    "No plan saved for this attempt. Run `factory status {id}` and confirm the planner has stopped before starting another attempt."
+                )
+            }
+            None => bail!("Unknown run in this profile."),
+        }
     }
 
     pub fn stop_revision_request(&mut self, plan: &Plan) -> Result<String> {
@@ -378,7 +609,13 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read worktree state.")?;
+        let planned = planning_profile(&snapshot, plan.id)?.is_some()
+            || revision::has_attempt(&snapshot, plan.id)?;
+        // Live planning and its verified checkout are saved together. Never
+        // interpret a lost registration as permission to create a fresh one.
+        let missing = "The planning checkout registration is missing. Check the saved run.";
         if !has_table(&snapshot, "worktrees")? {
+            ensure!(!planned, missing);
             return Ok(WorktreeState::Unprepared);
         }
         let record = snapshot
@@ -405,8 +642,10 @@ impl Store {
             .optional()
             .context("Cannot read worktree state.")?;
         let Some((matches, saved, git_dir)) = record else {
+            ensure!(!planned, missing);
             return Ok(WorktreeState::Unprepared);
         };
+        ensure!(!planned || git_dir.is_some(), missing);
         ensure!(
             matches,
             "The worktree reservation differs from the approved plan."
@@ -430,8 +669,8 @@ impl Store {
                 "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
                  SELECT run_id, profile, revision, digest, repository, base, ?1
                  FROM plans JOIN workflow_runs USING (run_id, profile)
-                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state='approved'
-                   AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state=?10
+                   AND state IN ('approved', 'revision_requested') AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?4)",
                 params![
                     path.to_str().context("Worktree path must be UTF-8.")?,
@@ -442,7 +681,7 @@ impl Store {
                     plan.target.path,
                     plan.target.repository,
                     plan.target.base,
-                    plan.decided_at
+                    plan.decided_at, plan.state
                 ],
             )
             .context("Cannot reserve the worktree. Check resume before retrying.")?;
@@ -463,7 +702,7 @@ impl Store {
                        SELECT 1 FROM plans JOIN workflow_runs USING (run_id, profile)
                        WHERE run_id=?2 AND profile=?4 AND revision=?5 AND digest=?6
                          AND repository=?7 AND base=?8 AND checkout=?9
-                         AND state='approved' AND decided_at=?10 AND plan=?11
+                         AND state=?12 AND state IN ('approved', 'revision_requested') AND decided_at=?10 AND plan=?11
                    )
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?5)",
                 params![
@@ -477,7 +716,7 @@ impl Store {
                     plan.target.base,
                     plan.target.path,
                     plan.decided_at,
-                    plan.bytes
+                    plan.bytes, plan.state
                 ],
             )
             .context("Cannot reserve a replacement worktree.")?;
@@ -520,9 +759,13 @@ impl Store {
             Decision::Revise(message) => ("revision_requested", Some(message)),
             Decision::Stop => ("stopped", None),
         };
-        // Compare and record in one statement. No database lock spans the terminal prompt.
-        let changed = self
-            .db
+        // The displayed selection and plan must still match at the gate.
+        let tx = self.db.unchecked_transaction()?;
+        ensure!(
+            read_specialist(&tx, plan.id)? == plan.specialist,
+            "The specialist selection changed."
+        );
+        let changed = tx
             .execute(
                 "UPDATE plans SET state=?, feedback=?, decided_at=CURRENT_TIMESTAMP
              WHERE run_id=? AND revision=? AND profile=? AND state='pending'
@@ -542,6 +785,7 @@ impl Store {
             )
             .context("Cannot record the decision. Check status.")?;
         ensure!(changed == 1, "This review is stale. Check status.");
+        tx.commit().context("Cannot save the plan decision.")?;
         Ok(self.summary(plan.id, plan.revision, state, plan.workflow))
     }
 
@@ -556,6 +800,13 @@ impl Store {
     pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
         let (snapshot, workflow) = self.plan_snapshot()?;
+        let agent_revisions = has_table(&snapshot, "revision_attempts")?;
+        let live = has_table(&snapshot, "live_changes")?;
+        let fallback = if has_table(&snapshot, "planning_fallbacks")? {
+            "(SELECT reason FROM planning_fallbacks f WHERE f.run_id=p.run_id)"
+        } else {
+            "NULL"
+        };
         let change = if has_table(&snapshot, "change_reviews")? {
             "(SELECT state FROM change_reviews WHERE run_id=p.run_id AND revision=p.revision)"
         } else {
@@ -578,12 +829,12 @@ impl Store {
             "NULL"
         };
         let sql = format!(
-            "SELECT run_id, revision, state, {workflow}, {change}, {unpatched}, {stop} FROM plans p
+            "SELECT run_id, revision, state, {workflow}, {change}, {unpatched}, {stop}, {fallback} FROM plans p
              WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
                AND revision=(SELECT MAX(revision) FROM plans WHERE run_id=p.run_id AND profile=?1)
              ORDER BY rowid DESC"
         );
-        let summaries = snapshot
+        let mut summaries = snapshot
             .prepare(&sql)
             .context("Cannot query run status.")?
             .query_map(
@@ -597,15 +848,19 @@ impl Store {
                         row.get::<_, Option<String>>(4)?,
                         row.get::<_, Option<String>>(5)?,
                         row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
                     ))
                 },
             )
             .context("Cannot read run status.")?
             .map(|row| {
-                let (raw, revision, state, workflow, change, unpatched, stop) =
+                let (raw, revision, state, workflow, change, unpatched, stop, reason) =
                     row.context("Invalid stored run.")?;
                 let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
                 let mut summary = self.summary(id, revision, &state, workflow);
+                if let Some(reason) = reason {
+                    summary.push_str(&fallback_summary("initial planning", &reason)?);
+                }
                 if let Some(pause) = simulation::implementation_pause(unpatched, stop)? {
                     let state = if pause.stopped { "stopped" } else { "paused" };
                     summary.push_str(&format!("  simulated implementation {state}"));
@@ -619,9 +874,41 @@ impl Store {
                     );
                     summary.push_str(&format!("  simulated change {change}"));
                 }
+                if agent_revisions {
+                    revision::append_status(&snapshot, self.profile, id, &mut summary)?;
+                }
+                if live {
+                    live::append_status(&snapshot, id, revision, &mut summary)?;
+                }
                 Ok(summary)
             })
             .collect::<Result<Vec<_>>>()?;
+
+        if has_table(&snapshot, "planning_attempts")? {
+            let mut attempts = snapshot.prepare(&format!(
+                "SELECT run_id, {fallback} FROM planning_attempts p WHERE profile=?1 AND (?2 IS NULL OR run_id=?2)
+                 AND NOT EXISTS (SELECT 1 FROM plans s WHERE s.run_id=p.run_id AND s.profile=p.profile)
+                 ORDER BY rowid DESC"
+            )).context("Cannot query planning attempts.")?;
+            let ids = attempts
+                .query_map(
+                    params![self.profile.name(), id.map(|v| v.to_string())],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                )
+                .context("Cannot read planning attempts.")?;
+            for raw in ids {
+                let (raw, reason) = raw.context("Invalid planning attempt.")?;
+                let id = Uuid::parse_str(&raw).context("Invalid planning ID.")?;
+                let attempt = match reason {
+                    Some(reason) => fallback_summary("initial planning", &reason)?,
+                    None => "  Codex planning".to_owned(),
+                };
+                summaries.push(format!(
+                    "{id}  {}{attempt}  no plan saved",
+                    self.profile.name()
+                ));
+            }
+        }
 
         if summaries.is_empty() {
             ensure!(id.is_none(), "Unknown run in this profile.");
