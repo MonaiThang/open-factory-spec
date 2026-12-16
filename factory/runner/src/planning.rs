@@ -170,7 +170,21 @@ impl<'a> Planner<'a> {
                     (plan.id, plan.revision + 1)
                 }
             };
-            let bytes = store.experiment(settings, target, &tree, &prompt, (id, number), "plan")?;
+            let bytes =
+                store.experiment(settings, &tree, &prompt, (id, number), "plan", |current| {
+                    current.verify_target(target)?;
+                    match request {
+                        Request::Initial(..) => worktree::verify_patch(target, &tree, ""),
+                        Request::Revision(plan, revision) => {
+                            worktree::verify_patch(
+                                target,
+                                &tree,
+                                &store.saved_patch(plan, &tree)?,
+                            )?;
+                            store.check_revision(plan, &tree, revision, None)
+                        }
+                    }
+                })?;
             let tree = verify(store, tree)?;
             return match request {
                 Request::Initial(..) => store.submit_planned(id, target, bytes, &tree, None),

@@ -113,11 +113,11 @@ fn dispatch(
         live::unchanged(settings, store, plan, tree, &active)?;
         let bytes = store.experiment(
             settings,
-            &plan.target,
             tree,
             &prompt,
             (plan.id, plan.revision),
             "review",
+            |current| live::unchanged(current, store, plan, tree, &active),
         )?;
         (tool, bytes, active)
     };

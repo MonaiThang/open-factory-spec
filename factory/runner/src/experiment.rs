@@ -1,4 +1,3 @@
-use crate::checkout::Target;
 use crate::failover::{self, Outcome};
 use crate::opencode::Dispatch;
 use crate::settings::{Profile, Settings};
@@ -13,11 +12,11 @@ impl Store {
     pub fn experiment(
         &self,
         settings: &Settings,
-        target: &Target,
         tree: &Prepared,
         prompt: &str,
         key: (Uuid, i64),
         role: &str,
+        verify_stage: impl Fn(&Settings) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let policy = parse_yaml_mapping(include_str!("../../profiles/experiment.yaml"))?;
         let route = match role {
@@ -39,21 +38,22 @@ impl Store {
                 && policy["retryBy"].as_str() == Some("model"),
             "Experiments require a single free-only OpenCode route and fresh sessions."
         );
+        let models = settings.free_models()?;
+        let program = settings.experiment_executable()?;
         let check = || -> Result<()> {
             let current = Settings::load()?;
             ensure!(
                 current.profile == Profile::Experiment
                     && current.state == settings.state
-                    && current.free_models()? == settings.free_models()?
-                    && current.experiment_executable()? == settings.experiment_executable()?,
+                    && current.free_models()? == models
+                    && current.experiment_executable()? == program,
                 "The experiment selection changed."
             );
-            current.verify_target(target)
+            verify_stage(&current)
         };
-        let result = try_models(&self.db, key, role, &settings.free_models()?, |model| {
+        let result = try_models(&self.db, key, role, &models, |model| {
             check()?;
-            crate::opencode::dispatch(settings, &tree.path, prompt, model)
-                .context("OpenCode could not produce a verified free response. Check the isolated CLI and live pricing.")
+            crate::opencode::dispatch(settings, &program, &tree.path, prompt, model, &check)
         })?;
         check()?;
         Ok(result)

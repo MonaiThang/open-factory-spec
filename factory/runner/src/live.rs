@@ -100,11 +100,11 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
     let bytes = if tool == Tool::OpenCode {
         store.experiment(
             settings,
-            &plan.target,
             &tree,
             &prompt,
             (plan.id, plan.revision),
             "implement",
+            |current| unchanged(current, store, plan, &tree, &active),
         )?
     } else if let Some(selection) = &plan.specialist {
         crate::specialist::dispatch(settings, &plan.target, &tree.path, selection, &prompt)?

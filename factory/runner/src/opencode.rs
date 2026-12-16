@@ -741,6 +741,25 @@ fn inference_response(
     Ok(Attempt::Completed(response.body))
 }
 
+fn checked_inference(
+    id: &str,
+    stream: bool,
+    sent: usize,
+    prices: impl FnOnce() -> Result<(String, Value)>,
+    check_selection: &dyn Fn() -> Result<()>,
+    send: impl FnOnce() -> Result<HttpResponse>,
+) -> Result<Attempt<Vec<u8>>> {
+    let (pricing, catalogue) = prices()?;
+    ensure!(
+        eligible(&pricing, &catalogue, id)?.is_some(),
+        "The OpenCode model no longer has verified free pricing."
+    );
+    // Pricing can take long enough for the owner to withdraw the checkout
+    // or stop the stage. Check again for every request in a tool session.
+    check_selection()?;
+    inference_response(send()?, stream, id, sent)
+}
+
 fn relay(
     scratch: &Path,
     checkout: &Path,
@@ -748,6 +767,7 @@ fn relay(
     route: &str,
     id: &str,
     seen: &mut HashSet<[u8; 32]>,
+    check_selection: &dyn Fn() -> Result<()>,
 ) -> Result<Attempt<()>> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -766,14 +786,15 @@ fn relay(
         seen.insert(digest),
         "OpenCode attempted to retry a model call."
     );
-    let (pricing, catalogue) = metadata(scratch)?;
-    ensure!(
-        eligible(&pricing, &catalogue, id)?.is_some(),
-        "The OpenCode model no longer has verified free pricing."
-    );
     let streamed = request.body["stream"] == true;
-    let Attempt::Completed(body) =
-        inference_response(forward(scratch, &request)?, streamed, id, seen.len())?
+    let Attempt::Completed(body) = checked_inference(
+        id,
+        streamed,
+        seen.len(),
+        || metadata(scratch),
+        check_selection,
+        || forward(scratch, &request),
+    )?
     else {
         return Ok(Attempt::RateLimited);
     };
@@ -798,8 +819,10 @@ fn run(
     checkout: &Path,
     route: &str,
     id: &str,
+    check_selection: &dyn Fn() -> Result<()>,
 ) -> Result<Attempt<Vec<u8>>> {
     let mut output = tempfile::tempfile_in(scratch)?;
+    check_selection()?;
     let mut child = command
         .stdout(output.try_clone()?)
         .spawn()
@@ -822,9 +845,15 @@ fn run(
             );
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    if let Attempt::RateLimited =
-                        relay(scratch, checkout, &mut stream, route, id, &mut seen)?
-                    {
+                    if let Attempt::RateLimited = relay(
+                        scratch,
+                        checkout,
+                        &mut stream,
+                        route,
+                        id,
+                        &mut seen,
+                        check_selection,
+                    )? {
                         return Ok(Attempt::RateLimited);
                     }
                 }
@@ -889,15 +918,16 @@ fn assistant_text(bytes: &[u8]) -> Result<Vec<u8>> {
 
 pub fn dispatch(
     settings: &Settings,
+    program: &Path,
     checkout: &Path,
     prompt: &str,
     model: &str,
+    check_selection: &dyn Fn() -> Result<()>,
 ) -> Result<Dispatch> {
     ensure!(
         settings.profile == Profile::Experiment,
         "OpenCode requires the experiment profile."
     );
-    let program = settings.experiment_executable()?;
     ensure!(
         settings.free_models()?.iter().any(|entry| entry == model),
         "Unapproved experiment model."
@@ -921,7 +951,8 @@ pub fn dispatch(
     let scratch_path =
         dunce::canonicalize(scratch.path()).context("Cannot prepare an isolated OpenCode home.")?;
     let scratch = scratch_path.as_path();
-    let (pricing, catalogue) = metadata(scratch)?;
+    let (pricing, catalogue) = metadata(scratch)
+        .context("Cannot verify current OpenCode pricing or model availability.")?;
     let Some(entry) = eligible(&pricing, &catalogue, id)? else {
         return Ok(Dispatch::Unavailable);
     };
@@ -934,10 +965,14 @@ pub fn dispatch(
     let route = format!("{prefix}/chat/completions");
     write_catalogue(scratch, id, entry, &base)?;
     let config = session_config(model).to_string();
-    let server = PrivateServer::start(&program, scratch, &checkout, address.port(), &config)?;
+    check_selection()?;
+    let server = PrivateServer::start(program, scratch, &checkout, address.port(), &config)
+        .context(
+            "Cannot start the isolated OpenCode server. Check the native CLI and macOS isolation.",
+        )?;
     let available = capture(
         server
-            .client(&program, scratch, &checkout, "models")?
+            .client(program, scratch, &checkout, "models")?
             .stdin(Stdio::null()),
         scratch,
         CATALOGUE_LIMIT,
@@ -951,20 +986,12 @@ pub fn dispatch(
     if listed.is_empty() {
         return Ok(Dispatch::Unavailable);
     }
-    let current = Settings::load()?;
-    ensure!(
-        current.profile == Profile::Experiment
-            && current.state == settings.state
-            && current.experiment_executable()? == program
-            && current.free_models()? == settings.free_models()?,
-        "The experiment profile or OpenCode selection changed."
-    );
     let mut input = tempfile::tempfile_in(scratch)?;
     input.write_all(prompt.as_bytes())?;
     input.rewind()?;
     let result = run(
         server
-            .client(&program, scratch, &checkout, "run")?
+            .client(program, scratch, &checkout, "run")?
             .args([
                 "--format",
                 "json",
@@ -979,6 +1006,7 @@ pub fn dispatch(
         &checkout,
         &route,
         id,
+        check_selection,
     )?;
     Ok(match result {
         Attempt::Completed(text) => Dispatch::Completed(text),
@@ -1007,6 +1035,34 @@ mod tests {
                 "base_url":GATEWAY, "sdk":{"opencodeai":"@opencode/ai/providers/openai-compatible"}
             }}
         }]})
+    }
+
+    #[test]
+    fn a_checkout_removed_during_pricing_is_not_sent_to_inference() {
+        use std::cell::Cell;
+
+        for request in [1, 2] {
+            let registered = Cell::new(true);
+            let check = || {
+                ensure!(registered.get(), "Checkout no longer registered.");
+                Ok(())
+            };
+            check().unwrap();
+            let result = checked_inference(
+                "synthetic-free",
+                true,
+                request,
+                || {
+                    registered.set(false);
+                    Ok((pricing(), catalogue()))
+                },
+                &check,
+                || panic!("Sent an inference request after the checkout was removed"),
+            );
+            assert!(
+                matches!(result, Err(error) if error.to_string().contains("no longer registered"))
+            );
+        }
     }
 
     #[test]
