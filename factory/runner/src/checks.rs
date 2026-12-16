@@ -71,6 +71,7 @@ pub fn discover(path: &Path) -> Result<Vec<Check>> {
         checks.push(check("test", &["cargo", "test", "--workspace"]));
     }
     if let Some(contents) = manifest(&path.join("package.json"))? {
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
         let package: serde_json::Value = serde_json::from_slice(&contents)
             .map_err(|_| anyhow::anyhow!("Cannot parse repository check configuration."))?;
         if let Some(scripts) = package
@@ -79,26 +80,36 @@ pub fn discover(path: &Path) -> Result<Vec<Check>> {
         {
             for kind in ["build", "lint", "test"] {
                 if scripts.get(kind).is_some_and(|script| script.is_string()) {
-                    checks.push(check(kind, &["npm", "run", kind]));
+                    checks.push(check(kind, &[npm, "run", kind]));
                 }
             }
         }
     }
     if regular_file(&path.join("build.gradle")) || regular_file(&path.join("build.gradle.kts")) {
-        let program = if regular_file(&path.join("gradlew")) {
-            "./gradlew"
+        let (wrapper, installed) = if cfg!(windows) {
+            (r".\gradlew.bat", "gradle.bat")
         } else {
-            "gradle"
+            ("./gradlew", "gradle")
+        };
+        let program = if regular_file(&path.join(wrapper)) {
+            wrapper
+        } else {
+            installed
         };
         checks.push(check("build", &[program, "assemble"]));
         checks.push(check("lint", &[program, "check"]));
         checks.push(check("test", &[program, "test"]));
     }
     if regular_file(&path.join("pom.xml")) {
-        let program = if regular_file(&path.join("mvnw")) {
-            "./mvnw"
+        let (wrapper, installed) = if cfg!(windows) {
+            (r".\mvnw.cmd", "mvn.cmd")
         } else {
-            "mvn"
+            ("./mvnw", "mvn")
+        };
+        let program = if regular_file(&path.join(wrapper)) {
+            wrapper
+        } else {
+            installed
         };
         checks.push(check("test", &[program, "verify"]));
     }
@@ -308,8 +319,10 @@ mod tests {
             ),
             ("build.gradle", ""),
             ("gradlew", ""),
+            ("gradlew.bat", ""),
             ("pom.xml", ""),
             ("mvnw", ""),
+            ("mvnw.cmd", ""),
             (
                 "Makefile",
                 "# test: ignored\n\tbuild: ignored\nbuild lint: dependency\ntest: dependency\n",
@@ -319,6 +332,11 @@ mod tests {
         ] {
             fs::write(root.path().join(name), contents).unwrap();
         }
+        let (npm, gradle, maven) = if cfg!(windows) {
+            ("npm.cmd", r".\gradlew.bat", r".\mvnw.cmd")
+        } else {
+            ("npm", "./gradlew", "./mvnw")
+        };
         assert_eq!(
             discover(root.path()).unwrap(),
             vec![
@@ -326,13 +344,13 @@ mod tests {
                 check("build", &["cargo", "build", "--workspace"]),
                 check("lint", &["cargo", "clippy", "--workspace", "--all-targets"]),
                 check("test", &["cargo", "test", "--workspace"]),
-                check("build", &["npm", "run", "build"]),
-                check("lint", &["npm", "run", "lint"]),
-                check("test", &["npm", "run", "test"]),
-                check("build", &["./gradlew", "assemble"]),
-                check("lint", &["./gradlew", "check"]),
-                check("test", &["./gradlew", "test"]),
-                check("test", &["./mvnw", "verify"]),
+                check("build", &[npm, "run", "build"]),
+                check("lint", &[npm, "run", "lint"]),
+                check("test", &[npm, "run", "test"]),
+                check("build", &[gradle, "assemble"]),
+                check("lint", &[gradle, "check"]),
+                check("test", &[gradle, "test"]),
+                check("test", &[maven, "verify"]),
                 check("build", &["make", "build"]),
                 check("lint", &["make", "lint"]),
                 check("test", &["make", "test"]),
@@ -419,8 +437,12 @@ mod tests {
     #[test]
     fn runs_windows_wrapper_from_the_export() {
         let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("build.gradle"), "").unwrap();
+        fs::write(dir.path().join("gradlew"), "#!/bin/sh\nexit 1\n").unwrap();
         fs::write(dir.path().join("gradlew.bat"), "@exit /b 0\r\n").unwrap();
-        let result = run(dir.path(), &check("test", &[r".\gradlew.bat"])).unwrap();
+        let checks = discover(dir.path()).unwrap();
+        assert_eq!(checks[2], check("test", &[r".\gradlew.bat", "test"]));
+        let result = run(dir.path(), &checks[2]).unwrap();
         assert!(result.passed(), "{result:?}");
     }
 

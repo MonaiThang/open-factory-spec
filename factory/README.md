@@ -394,7 +394,9 @@ dependencies first. The commands can execute arbitrary project code under
 your account with its normal file, credential and network access.
 
 The runner discovers common root-level Cargo, Gradle, Maven, npm, Make,
-Go and pytest checks. For other layouts, or if the list is incomplete,
+Go and pytest checks. Native Windows discovery uses `npm.cmd` and prefers
+the project's `gradlew.bat` and `mvnw.cmd` wrappers when available.
+For other layouts, or if the list is incomplete,
 press Enter to cancel. Supply the complete list in a private UTF-8 file
 using the same permissions as a plan. Each argument is a separate value.
 Keep secrets out of the arguments. For example, a Unix project might use
