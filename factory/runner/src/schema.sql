@@ -59,6 +59,22 @@ CREATE TABLE IF NOT EXISTS worktrees (
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 
+-- A revision request can dispatch its planners once. Saving the replacement,
+-- advancing the registration and recording the saved digest commit together.
+CREATE TABLE IF NOT EXISTS revision_attempts (
+    run_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    profile TEXT NOT NULL CHECK (profile='enterprise'),
+    tool TEXT NOT NULL CHECK (tool='codex'),
+    request_sha256 TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    fallback_reason TEXT CHECK (fallback_reason IN ('unavailable', 'transient-error')),
+    fallback_at TEXT CHECK ((fallback_reason IS NULL) = (fallback_at IS NULL)),
+    saved_digest TEXT,
+    PRIMARY KEY (run_id, revision),
+    FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
+);
+
 -- The simulated output and its one check are a single checkpoint.
 -- These records are never evidence for a real change approval.
 CREATE TABLE IF NOT EXISTS simulations (

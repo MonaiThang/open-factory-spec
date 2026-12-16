@@ -311,14 +311,14 @@ owner's approval. Check for command name conflicts before installing.
 Let the owner handle any sign-in. Never ask for tokens in chat or copy
 credentials from another machine. Run the checks without sending a prompt.
 
-The runner calls a live agent only to [draft the initial enterprise plan](README.md#draft-an-enterprise-plan).
+The runner calls live agents to [draft and revise enterprise plans](README.md#draft-an-enterprise-plan).
 Implementation and change review still use a simulated patch.
-Do not run `plan` during setup.
+Do not run `plan` or `revise --agent` during setup.
 
 | Profile | Tool and command | Live runner support | Planned work |
 | --- | --- | --- | --- |
-| Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | First choice for the initial plan | Implement ordinary changes and provide backup review. |
-| Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Drafts the initial plan only if the runner confirms Codex could not start | Review other tools' changes and take over eligible coding tasks. |
+| Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | First choice for plans and revisions | Implement ordinary changes and provide backup review. |
+| Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Drafts plans and revisions only if Codex could not start | Review other tools' changes and take over eligible coding tasks. |
 | Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | None yet | Search internal knowledge sources and summarise findings with links. |
 | Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | None yet | Handle only approved triggers and specialist skills from the private list. |
 | Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | None yet | Plan, implement and review personal experiments using free models only. |
@@ -367,7 +367,7 @@ Preserve the owner's model settings.
 Check that `exec` supports `--sandbox read-only`, `--ephemeral`,
 `--disable` and `--output-last-message`. Review any configured hooks and
 MCP servers with the owner before [live planning](README.md#draft-an-enterprise-plan).
-Do not run `plan` during setup. It can send a request to Codex or Claude
+Avoid `plan` and `revise --agent` during setup. Both can send data to Codex or Claude
 Code and may consume credits.
 
 ### Verify the Claude Code fallback

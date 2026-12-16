@@ -5,6 +5,9 @@ use super::*;
 #[path = "planning/claude.rs"]
 mod claude;
 
+#[path = "planning/revisions.rs"]
+mod revisions;
+
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 

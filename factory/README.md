@@ -4,7 +4,7 @@
 tools. The [Rust runner](runner/src/main.rs) records plans and terminal
 decisions in SQLite. You can supply a plan yourself or
 [request an enterprise plan](#draft-an-enterprise-plan).
-**Only `plan` calls a live agent and may consume credits.** Implementation,
+`plan` and `revise RUN-ID --agent` call live agents and may consume credits. Implementation,
 independent review and the final decision still use a synthetic patch.
 
 ## Review a plan locally
@@ -32,7 +32,7 @@ It hides the BOM and normalises Windows line endings for display. The
 64 KiB limit and SHA-256 digest cover the original file, including the
 BOM and line endings.
 
-Both `start` and `revise` require a regular plan file with no extra hard
+Both `start` and `revise --plan` require a regular plan file with no extra hard
 links. The runner rejects the plan if the file or any directory in its
 path is a symbolic link. On Windows, this check also covers junctions
 and other reparse points.
@@ -124,8 +124,7 @@ the final message as a pending workflow plan.
 Use the returned ID with `review RUN-ID` or `resume RUN-ID`. Inspect the
 plan before deciding. The runner verifies the worktree again on approval.
 If it has changed, inspect it privately. You can still stop the run.
-Approval starts no implementation. For a revision, use
-`revise RUN-ID --plan "PLAN"` with a replacement you supply.
+Approval starts no implementation.
 
 If interrupted, check `status` first. It shows any switch to `claude-code`
 and why. SQLite records the attempt and a request digest before preparing
@@ -134,6 +133,29 @@ without a reviewable plan. The runner waits up to ten minutes for the
 planner. Check that it has stopped and inspect any retained worktree under
 `.worktrees/<run-id>/` before starting another attempt. Neither `resume`
 nor `status` calls an agent.
+
+### Request a revised plan
+
+Choose `revise` and enter feedback during plan or change review. Supply
+your own replacement with `revise RUN-ID --plan "PLAN"`. For an enterprise
+workflow, you can instead authorise the same planner route and fallback
+rules to draft a replacement.
+
+```sh
+factory revise RUN-ID --agent
+factory review RUN-ID
+```
+
+The planner receives the saved plan, feedback and any reviewed patch.
+It reads the same detached checkout at the original base. A manual
+`start --workflow` creates its checkout on first use. The replacement
+always needs a fresh terminal decision.
+
+Each feedback request allows one agent attempt, including any fallback.
+If it fails or is interrupted, check `status RUN-ID`, wait for the tool to
+stop and inspect the checkout. Supply a manual replacement or close the
+request. Repeating `--agent` cannot replay that attempt. Stopping during
+planning prevents a late result from replacing the plan.
 
 ## Resume a workflow after an interruption
 
@@ -368,7 +390,7 @@ Use the same executable with `init`, `start`, `review`, `revise`, `resume`,
 ## Planned agent workflow
 
 [The blueprint](factory.yaml) describes the full workflow. Live support
-currently covers the first enterprise plan with Codex and a Claude Code
+currently covers enterprise planning and revisions with Codex and a Claude Code
 fallback before Codex starts. Other agents, project checks and real
 changes are pending.
 

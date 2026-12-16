@@ -26,7 +26,7 @@ fn claude_response(mode: &str) -> Vec<u8> {
     serde_json::to_vec(&reply).unwrap()
 }
 
-fn claude(fixture: &mut Fixture, mode: &str) {
+pub(super) fn claude(fixture: &mut Fixture, mode: &str) {
     let bin = fixture.home.join("isolated-bin");
     create_private_dirs(&bin);
     let git = std::env::split_paths(&fixture.env[OsStr::new("PATH")])

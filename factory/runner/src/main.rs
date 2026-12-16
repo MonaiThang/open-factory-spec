@@ -1,4 +1,4 @@
-//! Only the explicit plan command dispatches a live worker.
+//! Only explicit planning and agent revision commands dispatch live workers.
 
 mod change_review;
 mod checkout;
@@ -72,11 +72,15 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         outcomes: Vec<failover::Outcome>,
     },
-    /// Submit a replacement after the owner requested a revision.
+    /// Supply a replacement plan or ask a planner to revise it using saved feedback.
     Revise {
         run_id: Uuid,
+        /// Private replacement plan file.
+        #[arg(long, required_unless_present = "agent", conflicts_with = "agent")]
+        plan: Option<PathBuf>,
+        /// Send the current plan and feedback to an enterprise planner. May consume credits.
         #[arg(long)]
-        plan: PathBuf,
+        agent: bool,
     },
 }
 
@@ -146,7 +150,17 @@ fn run(command: Command) -> Result<()> {
             }
             return review(&settings, &mut store, plan);
         }
-        Command::Revise { run_id, plan } => {
+        Command::Revise {
+            run_id,
+            agent: true,
+            ..
+        } => {
+            let mut store = Store::open(&settings, false)?;
+            let previous = store.latest(run_id)?;
+            planning::revise(&settings, &mut store, &previous)?
+        }
+        Command::Revise { run_id, plan, .. } => {
+            let plan = plan.context("Supply --plan or --agent.")?;
             let mut store = Store::open(&settings, false)?;
             let previous = store.latest(run_id)?;
             if previous.workflow && previous.state == "approved" {

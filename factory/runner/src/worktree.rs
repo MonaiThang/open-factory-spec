@@ -182,14 +182,18 @@ pub fn for_planning(id: Uuid, target: &Target) -> Result<Prepared> {
     Ok(Prepared { path, git_dir })
 }
 
-// A planning or revision checkout can change while the owner reads the plan.
-// First-time manual workflows still have no worktree until after approval.
-pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
+// Manual workflows may request their first agent draft before they have a
+// checkout. A recorded planning checkout must never be silently replaced.
+pub fn planning_checkout(store: &Store, plan: &Plan) -> Result<Option<Prepared>> {
     match store.worktree(plan, &destination(plan.id, &plan.target)?)? {
-        WorktreeState::Unprepared => Ok(()),
+        WorktreeState::Unprepared => Ok(None),
         WorktreeState::Preparing(_) => anyhow::bail!("The checkout is still being prepared."),
-        WorktreeState::Ready(saved) => verify_ready(&plan.target, saved).map(|_| ()),
+        WorktreeState::Ready(saved) => verify_ready(&plan.target, saved).map(Some),
     }
+}
+
+pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
+    planning_checkout(store, plan).map(|_| ())
 }
 
 pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {

@@ -16,7 +16,10 @@ use crate::settings::{Profile, Settings};
 use crate::worktree::{self, Prepared};
 
 mod change;
+mod revision;
 mod simulation;
+
+pub use revision::Revision;
 
 const MAX_BYTES: u64 = 64 * 1024;
 
@@ -36,6 +39,7 @@ enum Submission<'a> {
     Manual,
     Planned(&'a Prepared, Option<Outcome>),
     ChangeRevision(&'a Plan, &'a Prepared),
+    AgentRevision(&'a Plan, &'a Prepared, &'a Revision, Option<Outcome>),
 }
 
 pub struct Plan {
@@ -158,12 +162,12 @@ fn planning_profile(db: &Connection, id: Uuid) -> Result<Option<String>> {
 }
 
 // Never include arbitrary database content in public status output.
-fn fallback_summary(reason: &str) -> Result<String> {
+fn fallback_summary(stage: &str, reason: &str) -> Result<String> {
     ensure!(
         matches!(reason, "unavailable" | "transient-error"),
         "Unknown planning fallback reason."
     );
-    Ok(format!("  initial planning  codex {reason} -> claude-code"))
+    Ok(format!("  {stage}  codex {reason} -> claude-code"))
 }
 
 impl Store {
@@ -312,17 +316,22 @@ impl Store {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .context("Cannot open plan storage for update.")?;
-        let predecessor = if let Submission::ChangeRevision(previous, tree) = submission {
-            let report = change::current(&tx, self.profile, previous, tree)?;
-            ensure!(
-                report
-                    .change
-                    .is_some_and(|review| review.state == "revision_requested"),
-                "A new plan requires a revision request."
-            );
-            "approved"
-        } else {
-            "revision_requested"
+        let predecessor = match submission {
+            Submission::ChangeRevision(previous, tree) => {
+                let report = change::current(&tx, self.profile, previous, tree)?;
+                ensure!(
+                    report
+                        .change
+                        .is_some_and(|review| review.state == "revision_requested"),
+                    "A new plan requires a revision request."
+                );
+                "approved"
+            }
+            Submission::AgentRevision(previous, tree, attempt, fallback) => {
+                revision::check(&tx, self.profile, previous, tree, attempt, fallback)?;
+                previous.state.as_str()
+            }
+            _ => "revision_requested",
         };
         // A stop can win while the replacement is being read. Check the
         // predecessor in the same write that claims the next revision.
@@ -372,8 +381,11 @@ impl Store {
                 )
                 .context("Cannot retain the worktree for the new revision.")?;
             ensure!(
-                !matches!(submission, Submission::ChangeRevision(..)) || updated == 1,
-                "The reviewed worktree changed."
+                !matches!(
+                    submission,
+                    Submission::ChangeRevision(..) | Submission::AgentRevision(..)
+                ) || updated == 1,
+                "The registered worktree changed."
             );
         }
         if revision == 1 && workflow {
@@ -399,8 +411,16 @@ impl Store {
                 params![tree.path.to_str(), tree.git_dir, id.to_string(), fallback.map(Outcome::name)],
             ).context("Cannot bind the planning checkout. No plan was submitted.")?;
             if let Some(reason) = fallback {
-                summary.push_str(&fallback_summary(&reason.name())?);
+                summary.push_str(&fallback_summary("initial planning", &reason.name())?);
             }
+        }
+        if let Submission::AgentRevision(previous, _, attempt, fallback) = submission {
+            revision::save(&tx, previous, attempt, &digest(&bytes), fallback)?;
+            summary.push_str(&revision::summary(
+                previous.revision,
+                fallback.map(Outcome::name).as_deref(),
+                true,
+            )?);
         }
         tx.commit().context("Cannot save the plan. Check status.")?;
         Ok(summary)
@@ -518,7 +538,8 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read worktree state.")?;
-        let planned = planning_profile(&snapshot, plan.id)?.is_some();
+        let planned = planning_profile(&snapshot, plan.id)?.is_some()
+            || revision::has_attempt(&snapshot, plan.id)?;
         // Live planning and its verified checkout are saved together. Never
         // interpret a lost registration as permission to create a fresh one.
         let missing = "The planning checkout registration is missing. Check the saved run.";
@@ -703,6 +724,7 @@ impl Store {
     pub fn status(&self, id: Option<Uuid>) -> Result<Vec<String>> {
         // Finish the read transaction before a slow terminal or pipe can block a writer.
         let (snapshot, workflow) = self.plan_snapshot()?;
+        let agent_revisions = has_table(&snapshot, "revision_attempts")?;
         let fallback = if has_table(&snapshot, "planning_fallbacks")? {
             "(SELECT reason FROM planning_fallbacks f WHERE f.run_id=p.run_id)"
         } else {
@@ -760,7 +782,7 @@ impl Store {
                 let id = Uuid::parse_str(&raw).context("Invalid stored run ID.")?;
                 let mut summary = self.summary(id, revision, &state, workflow);
                 if let Some(reason) = reason {
-                    summary.push_str(&fallback_summary(&reason)?);
+                    summary.push_str(&fallback_summary("initial planning", &reason)?);
                 }
                 if let Some(pause) = simulation::implementation_pause(unpatched, stop)? {
                     let state = if pause.stopped { "stopped" } else { "paused" };
@@ -774,6 +796,9 @@ impl Store {
                         "Unknown change state."
                     );
                     summary.push_str(&format!("  simulated change {change}"));
+                }
+                if agent_revisions {
+                    revision::append_status(&snapshot, self.profile, id, &mut summary)?;
                 }
                 Ok(summary)
             })
@@ -795,7 +820,7 @@ impl Store {
                 let (raw, reason) = raw.context("Invalid planning attempt.")?;
                 let id = Uuid::parse_str(&raw).context("Invalid planning ID.")?;
                 let attempt = match reason {
-                    Some(reason) => fallback_summary(&reason)?,
+                    Some(reason) => fallback_summary("initial planning", &reason)?,
                     None => "  Codex planning".to_owned(),
                 };
                 summaries.push(format!(
