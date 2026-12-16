@@ -26,9 +26,10 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const INFERENCE_TIMEOUT: Duration = Duration::from_secs(120);
 const RUN_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub struct Dispatch {
-    pub model: String,
-    pub text: Vec<u8>,
+pub enum Dispatch {
+    Unavailable,
+    RateLimited,
+    Completed(Vec<u8>),
 }
 
 fn table<'a>(page: &'a str, heading: &str, columns: &[&str]) -> Result<Vec<Vec<&'a str>>> {
@@ -886,106 +887,103 @@ fn assistant_text(bytes: &[u8]) -> Result<Vec<u8>> {
     crate::store::display_text(text.as_bytes()).map(String::into_bytes)
 }
 
-pub fn dispatch(settings: &Settings, checkout: &Path, prompt: &str) -> Result<Dispatch> {
+pub fn dispatch(
+    settings: &Settings,
+    checkout: &Path,
+    prompt: &str,
+    model: &str,
+) -> Result<Dispatch> {
     ensure!(
         settings.profile == Profile::Experiment,
         "OpenCode requires the experiment profile."
     );
-    ensure!(
-        cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file(),
-        "Free-only OpenCode dispatch requires macOS process isolation."
-    );
     let program = settings.experiment_executable()?;
-    let models = settings.free_models()?;
+    ensure!(
+        settings.free_models()?.iter().any(|entry| entry == model),
+        "Unapproved experiment model."
+    );
     let checkout =
         dunce::canonicalize(checkout).context("Cannot resolve the experiment checkout.")?;
-    let mut rate_limited = false;
-    for model in models {
-        let id = model
-            .strip_prefix("opencode/")
-            .context("Select an opencode/<model-id> experiment model.")?;
-        ensure!(
-            !id.is_empty()
-                && id.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || matches!(b, b'-' | b'.')),
-            "Select an exact OpenCode model ID."
-        );
-        let scratch = tempfile::Builder::new()
-            .prefix("opencode-")
-            .tempdir_in(settings.state.join("experiment"))?;
-        let scratch_path = dunce::canonicalize(scratch.path())
-            .context("Cannot prepare an isolated OpenCode home.")?;
-        let scratch = scratch_path.as_path();
-        let (pricing, catalogue) = metadata(scratch)?;
-        let Some(entry) = eligible(&pricing, &catalogue, id)? else {
-            continue;
-        };
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .context("Cannot start the local free inference relay.")?;
-        listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
-        let prefix = format!("/{}", Uuid::new_v4().simple());
-        let base = format!("http://{address}{prefix}");
-        let route = format!("{prefix}/chat/completions");
-        write_catalogue(scratch, id, entry, &base)?;
-        let config = session_config(&model).to_string();
-        let server = PrivateServer::start(&program, scratch, &checkout, address.port(), &config)?;
-        let available = capture(
-            server
-                .client(&program, scratch, &checkout, "models")?
-                .stdin(Stdio::null()),
-            scratch,
-            CATALOGUE_LIMIT,
-            CHECK_TIMEOUT,
-        )?;
-        let listed = std::str::from_utf8(&available)?.lines().collect::<Vec<_>>();
-        ensure!(
-            listed.is_empty() || listed == [model.as_str()],
-            "OpenCode exposed an unverified model in isolation."
-        );
-        if listed.is_empty() {
-            continue;
-        }
-        let current = Settings::load()?;
-        ensure!(
-            current.profile == Profile::Experiment
-                && current.state == settings.state
-                && current.experiment_executable()? == program
-                && current.free_models()? == settings.free_models()?,
-            "The experiment profile or OpenCode selection changed."
-        );
-        let mut input = tempfile::tempfile_in(scratch)?;
-        input.write_all(prompt.as_bytes())?;
-        input.rewind()?;
-        let result = run(
-            server
-                .client(&program, scratch, &checkout, "run")?
-                .args([
-                    "--format",
-                    "json",
-                    "--title",
-                    "Factory experiment",
-                    "--model",
-                    &model,
-                ])
-                .stdin(input),
-            &listener,
-            scratch,
-            &checkout,
-            &route,
-            id,
-        )?;
-        if let Attempt::Completed(text) = result {
-            return Ok(Dispatch { model, text });
-        }
-        rate_limited = true;
-    }
+
+    let id = model
+        .strip_prefix("opencode/")
+        .context("Select an opencode/<model-id> experiment model.")?;
     ensure!(
-        !rate_limited,
-        "OpenCode rate-limited the available verified free models."
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')),
+        "Select an exact OpenCode model ID."
     );
-    bail!("No configured OpenCode model passed the free pricing and availability checks.")
+    let scratch = tempfile::Builder::new()
+        .prefix("opencode-")
+        .tempdir_in(settings.state.join("experiment"))?;
+    let scratch_path =
+        dunce::canonicalize(scratch.path()).context("Cannot prepare an isolated OpenCode home.")?;
+    let scratch = scratch_path.as_path();
+    let (pricing, catalogue) = metadata(scratch)?;
+    let Some(entry) = eligible(&pricing, &catalogue, id)? else {
+        return Ok(Dispatch::Unavailable);
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .context("Cannot start the local free inference relay.")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let prefix = format!("/{}", Uuid::new_v4().simple());
+    let base = format!("http://{address}{prefix}");
+    let route = format!("{prefix}/chat/completions");
+    write_catalogue(scratch, id, entry, &base)?;
+    let config = session_config(model).to_string();
+    let server = PrivateServer::start(&program, scratch, &checkout, address.port(), &config)?;
+    let available = capture(
+        server
+            .client(&program, scratch, &checkout, "models")?
+            .stdin(Stdio::null()),
+        scratch,
+        CATALOGUE_LIMIT,
+        CHECK_TIMEOUT,
+    )?;
+    let listed = std::str::from_utf8(&available)?.lines().collect::<Vec<_>>();
+    ensure!(
+        listed.is_empty() || listed == [model],
+        "OpenCode exposed an unverified model in isolation."
+    );
+    if listed.is_empty() {
+        return Ok(Dispatch::Unavailable);
+    }
+    let current = Settings::load()?;
+    ensure!(
+        current.profile == Profile::Experiment
+            && current.state == settings.state
+            && current.experiment_executable()? == program
+            && current.free_models()? == settings.free_models()?,
+        "The experiment profile or OpenCode selection changed."
+    );
+    let mut input = tempfile::tempfile_in(scratch)?;
+    input.write_all(prompt.as_bytes())?;
+    input.rewind()?;
+    let result = run(
+        server
+            .client(&program, scratch, &checkout, "run")?
+            .args([
+                "--format",
+                "json",
+                "--title",
+                "Factory experiment",
+                "--model",
+                model,
+            ])
+            .stdin(input),
+        &listener,
+        scratch,
+        &checkout,
+        &route,
+        id,
+    )?;
+    Ok(match result {
+        Attempt::Completed(text) => Dispatch::Completed(text),
+        Attempt::RateLimited => Dispatch::RateLimited,
+    })
 }
 
 #[cfg(test)]
@@ -1111,8 +1109,8 @@ mod tests {
 
     #[test]
     fn relay_uses_relative_checkout_paths_and_hides_the_private_home() {
-        let checkout = "/Users/synthetic/project";
-        let scratch = "/Users/synthetic/state/opencode-synthetic";
+        let checkout = "/Users/example/project";
+        let scratch = "/Users/example/state/opencode-synthetic";
         let mut messages = json!([
             {"role":"system", "content":format!("Working directory: {checkout}\nPrefer {scratch}/opencode")},
             {"role":"tool", "content":[{"type":"text", "text":format!("{checkout}/lib.rs")}]}

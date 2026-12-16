@@ -228,6 +228,12 @@ impl Settings {
 
     pub fn experiment_executable(&self) -> Result<PathBuf> {
         self.free_models()?;
+        ensure!(
+            cfg!(target_os = "macos")
+                && Path::new("/usr/bin/sandbox-exec").is_file()
+                && Path::new("/usr/bin/curl").is_file(),
+            "Live experiments require macOS process isolation and system curl."
+        );
         self.executable("opencode")?
             .context("A native OpenCode executable is required.")
     }

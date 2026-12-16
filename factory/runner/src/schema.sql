@@ -75,13 +75,16 @@ CREATE TABLE IF NOT EXISTS revision_attempts (
     FOREIGN KEY (run_id, revision) REFERENCES plans(run_id, revision)
 );
 
--- Record which verified free model supplied each experiment result.
-CREATE TABLE IF NOT EXISTS experiment_models (
+-- Null outcome means interrupted or uncertain. A revision is a new visit.
+CREATE TABLE IF NOT EXISTS experiment_attempts (
     run_id TEXT NOT NULL,
     revision INTEGER NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('plan','implement','review')),
+    position INTEGER NOT NULL,
     model TEXT NOT NULL,
-    PRIMARY KEY (run_id,revision,role)
+    outcome TEXT CHECK (outcome IN ('unavailable','rate-limited','success')),
+    PRIMARY KEY (run_id,revision,role,position),
+    UNIQUE (run_id,revision,role,model)
 );
 
 -- Each live result is bound to its plan approval, registered worktree
