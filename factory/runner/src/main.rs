@@ -305,7 +305,10 @@ fn resume(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
             }
             worktree::Checkpoint::Ready(tree) => match store.simulation(&plan, &tree)? {
                 Some(result) => result.summary(),
-                None => "Isolated worktree ready. Run simulate to rehearse a change.".to_owned(),
+                None => format!(
+                    "Isolated worktree ready. Run implement {} for a live change. Use a separate workflow for rehearsal.",
+                    plan.id
+                ),
             },
         },
         "stopped" => "This workflow is closed.".to_owned(),

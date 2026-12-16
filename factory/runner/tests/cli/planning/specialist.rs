@@ -149,6 +149,17 @@ fn assert_specialist_private(fixture: &Fixture, output: &Output) {
 }
 
 #[test]
+fn resume_directs_an_approved_specialist_to_live_implementation() {
+    let (fixture, repo) = grok();
+    let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+    let output = fixture.cli(["resume", &id]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_specialist_private(&fixture, &output);
+    assert!(text(&output.stdout).contains("implement"));
+    assert!(fixture.cli(["implement", &id]).status.success());
+}
+
+#[test]
 fn approved_skill_is_read_in_the_linked_checkout_and_grok_only_returns_a_patch() {
     let (fixture, repo) = grok();
     let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
