@@ -471,6 +471,41 @@ fn workflow_does_not_enrol_legacy_approvals_or_cross_profiles() {
 }
 
 #[test]
+fn resume_distinguishes_unsaved_attempts_only_in_the_current_profile() {
+    let fixture = Fixture::new();
+    fixture.init();
+    let db = fixture.enterprise_db();
+    let id = uuid::Uuid::new_v4().to_string();
+    let expect_unknown = || {
+        let output = fixture.cli(["resume", &id]);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert_eq!(text(&output.stderr).trim(), "Unknown run in this profile.");
+    };
+    expect_unknown();
+    // Planning records the attempt before creating a worktree or calling a CLI.
+    db.execute(
+        "INSERT INTO planning_attempts
+         (run_id, profile, tool, checkout, repository, base, request_sha256)
+         VALUES (?, 'enterprise', 'codex', 'checkout', 'github/acme/demo', ?, ?)",
+        rusqlite::params![&id, "a".repeat(40), "b".repeat(64)],
+    )
+    .unwrap();
+    let resume = fixture.cli(["resume", &id]);
+    assert!(!resume.status.success());
+    assert!(resume.stdout.is_empty());
+    assert!(text(&resume.stderr).contains("No plan saved"));
+
+    db.execute("UPDATE planning_attempts SET profile='experiment'", [])
+        .unwrap();
+    expect_unknown();
+    db.execute_batch("DROP TABLE planning_fallbacks; DROP TABLE planning_attempts;")
+        .unwrap();
+    expect_unknown();
+    assert!(!db.table_exists(None, "planning_attempts").unwrap());
+}
+
+#[test]
 fn workflow_resume_checks_the_approved_snapshot_and_keeps_stopped_runs_closed() {
     let fixture = Fixture::new();
     let repo = fixture.repo("checkout", "demo");

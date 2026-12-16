@@ -114,6 +114,22 @@ fn assert_private(fixture: &Fixture, output: &Output) {
     }
 }
 
+fn assert_unsaved_attempt(fixture: &Fixture, status: &Output) {
+    let summary = text(&status.stdout);
+    let id = summary.split_whitespace().next().unwrap();
+    let resume = fixture.cli(["resume", id]);
+    assert!(!resume.status.success());
+    assert!(resume.stdout.is_empty());
+    assert_private(fixture, &resume);
+    let message = text(&resume.stderr);
+    assert!(message.contains("No plan saved"), "{message}");
+    assert!(
+        message.contains(&format!("factory status {id}")),
+        "{message}"
+    );
+    assert_eq!(fixture.status(Some(id)).stdout, status.stdout);
+}
+
 #[test]
 fn planner_saves_only_the_final_message_and_reuses_the_reviewed_worktree() {
     let (mut fixture, repo) = registered_checkout();
@@ -321,8 +337,7 @@ fn planner_failures_and_changed_checkouts_do_not_save_a_plan() {
         );
         let id = summary.split_whitespace().next().unwrap();
         assert!(text(&result.stderr).contains(id));
-        assert!(!fixture.cli(["resume", id]).status.success());
-        assert_eq!(fixture.status(Some(id)).stdout, status.stdout);
+        assert_unsaved_attempt(&fixture, &status);
         assert_eq!(
             fs::read_to_string(fixture.home.join("calls")).unwrap(),
             "call\n",

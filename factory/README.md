@@ -154,6 +154,7 @@ the latest saved plan and decision, even if the original file has changed.
 
 | Saved state | What `resume` does |
 | --- | --- |
+| `no plan saved` | Exits with an error and shows the `status` command for this attempt. Check that the planner has stopped before starting another attempt. |
 | `pending` | Reopens the saved plan for an interactive decision. |
 | `revision_requested` | Shows the feedback in a private terminal. Press Enter to keep the request open or type `stop`. Submit a replacement with `revise` as above. |
 | `approved` | Checks the decision timestamp, plan digest, registered checkout, origin and base commit. Reports worktree readiness, simulation evidence and any saved change review state. |

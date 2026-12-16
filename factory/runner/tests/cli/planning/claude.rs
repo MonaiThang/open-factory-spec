@@ -260,6 +260,7 @@ fn claude_fallback_rejects_bad_results_and_dirty_checkouts_privately() {
         let summary = text(&status.stdout);
         assert!(summary.contains("claude-code"), "{mode}: {summary}");
         assert!(summary.contains("no plan saved"), "{mode}: {summary}");
+        assert_unsaved_attempt(&fixture, &status);
         assert_eq!(
             fs::read_to_string(fixture.home.join("calls")).unwrap(),
             "call\n"

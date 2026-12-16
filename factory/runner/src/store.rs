@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
@@ -142,6 +142,19 @@ fn has_table(db: &Connection, table: &str) -> Result<bool> {
         |row| row.get(0),
     )
     .context("Cannot check the private database schema.")
+}
+
+fn planning_profile(db: &Connection, id: Uuid) -> Result<Option<String>> {
+    if !has_table(db, "planning_attempts")? {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT profile FROM planning_attempts WHERE run_id=?",
+        [id.to_string()],
+        |row| row.get(0),
+    )
+    .optional()
+    .context("Cannot check the planning attempt.")
 }
 
 // Never include arbitrary database content in public status output.
@@ -410,7 +423,7 @@ impl Store {
 
     pub fn latest(&self, id: Uuid) -> Result<Plan> {
         let (snapshot, workflow) = self.plan_snapshot()?;
-        snapshot
+        let plan = snapshot
             .query_row(
                 &format!(
                     "SELECT p.*, {workflow} AS workflow FROM plans p
@@ -441,8 +454,16 @@ impl Store {
                 },
             )
             .optional()
-            .context("Cannot read the private database.")?
-            .context("Unknown run in this profile.")
+            .context("Cannot read the private database.")?;
+        match plan {
+            Some(plan) => Ok(plan),
+            None if planning_profile(&snapshot, id)?.as_deref() == Some(self.profile.name()) => {
+                bail!(
+                    "No plan saved for this attempt. Run `factory status {id}` and confirm the planner has stopped before starting another attempt."
+                )
+            }
+            None => bail!("Unknown run in this profile."),
+        }
     }
 
     pub fn stop_revision_request(&mut self, plan: &Plan) -> Result<String> {
@@ -497,14 +518,7 @@ impl Store {
             .db
             .unchecked_transaction()
             .context("Cannot read worktree state.")?;
-        let planned = has_table(&snapshot, "planning_attempts")?
-            && snapshot
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM planning_attempts WHERE run_id=?)",
-                    [plan.id.to_string()],
-                    |row| row.get::<_, bool>(0),
-                )
-                .context("Cannot check the planning attempt.")?;
+        let planned = planning_profile(&snapshot, plan.id)?.is_some();
         // Live planning and its verified checkout are saved together. Never
         // interpret a lost registration as permission to create a fresh one.
         let missing = "The planning checkout registration is missing. Check the saved run.";
