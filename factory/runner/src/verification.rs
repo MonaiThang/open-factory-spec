@@ -70,12 +70,18 @@ pub fn run(
         ensure!(reply == "run", "No checks authorised.");
     }
     live::unchanged(settings, store, plan, &tree, &before)?;
+    let state = settings.state.join(settings.profile.name());
+    let snapshot = checkout::patch::ApprovedTree::capture(
+        &tree.path,
+        &state,
+        &plan.target.base,
+        &change.patch,
+    )?;
     change.stage = Stage::Verifying(commands.clone());
     let active = store.advance(plan, &tree, &before, &change)?;
     for check in &commands {
-        let dir = tempfile::tempdir_in(settings.state.join(settings.profile.name()))
-            .context("Cannot prepare a check directory.")?;
-        checkout::export_index(&tree.path, dir.path())?;
+        let dir = tempfile::tempdir_in(&state).context("Cannot prepare a check directory.")?;
+        snapshot.export(&tree.path, dir.path())?;
         live::unchanged(settings, store, plan, &tree, &active)?;
         change.evidence.push(checks::run(dir.path(), check)?);
     }

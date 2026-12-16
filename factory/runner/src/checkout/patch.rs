@@ -156,6 +156,71 @@ pub fn snapshot(path: &Path) -> Result<String> {
     Ok(patch)
 }
 
+pub struct ApprovedTree {
+    directory: tempfile::TempDir,
+    tree: String,
+}
+
+impl ApprovedTree {
+    pub fn capture(path: &Path, state: &Path, base: &str, expected_patch: &str) -> Result<Self> {
+        let tree = run_git(worktree_command(path)?.arg("write-tree"), TIMEOUT)?;
+        let tree = tree.trim_end();
+        ensure!(
+            tree.len() == base.len() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "Invalid staged tree identifier."
+        );
+        let snapshot = Self {
+            directory: tempfile::tempdir_in(state)
+                .context("Cannot prepare the private staged index.")?,
+            tree: tree.to_owned(),
+        };
+        // Build a new index from the immutable tree instead of reopening the
+        // linked index after validation. The empty worktree also keeps Git
+        // from consulting live .gitattributes when exporting the snapshot.
+        run_git(
+            snapshot.command(path)?.args(["read-tree", snapshot.id()]),
+            TIMEOUT,
+        )
+        .context("Cannot capture the staged tree.")?;
+        let (_, actual) = staged(&mut snapshot.command(path)?, base)?;
+        ensure!(
+            actual == expected_patch,
+            "The captured tree differs from the saved patch."
+        );
+        Ok(snapshot)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.tree
+    }
+
+    fn command(&self, path: &Path) -> Result<Command> {
+        let mut command = worktree_command(path)?;
+        let directory = self.directory.path();
+        command
+            .env("GIT_INDEX_FILE", directory.join("index"))
+            .env("GIT_WORK_TREE", directory)
+            .args([
+                "-c",
+                "core.splitIndex=false",
+                "-c",
+                "core.sparseCheckout=false",
+            ]);
+        Ok(command)
+    }
+
+    pub fn export(&self, path: &Path, destination: &Path) -> Result<()> {
+        let prefix = destination.to_str().context("Check path must be UTF-8.")?;
+        run_git(
+            self.command(path)?
+                .args(["checkout-index", "--all", &format!("--prefix={prefix}/")]),
+            Duration::from_secs(300),
+        )
+        .context("Cannot export the staged files for verification.")?;
+        Ok(())
+    }
+}
+
 fn git_apply(command: &mut Command, args: &[&str], patch: &str) -> Result<String> {
     // Let Git read from a bounded file so the timed wait also covers a child
     // that stops reading its input.

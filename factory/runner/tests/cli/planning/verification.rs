@@ -144,6 +144,81 @@ fn approved_check_runs_once_on_the_implementation_and_saves_status() {
     assert_checkout(&fixture, &repo, &id);
 }
 
+pub(super) fn swap_index_during(fixture: &mut Fixture, repo: &Repo, id: &str, command: &str) {
+    let linked = fixture.worktree(repo, id);
+    let index = fixture.git_output(
+        &linked,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    );
+    let alternate = fixture.home.join("alternate.txt");
+    fixture.write_private(&alternate, "different staged content\n");
+    let blob = fixture.git_output(&linked, &["hash-object", "-w", alternate.to_str().unwrap()]);
+
+    let paths = fixture.env[OsStr::new("PATH")].clone();
+    let git = std::env::split_paths(&paths)
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("Git is required for the fixture");
+    let bin = fixture.home.join("swap-index-bin");
+    create_private_dirs(&bin);
+    let wrapper = bin.join("git");
+    fixture.write_private(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+    if [ "$arg" = "$CHECK_SWAP_COMMAND" ]; then
+        /bin/cp "$CHECK_LIVE_INDEX" "$HOME/index-before-export"
+        trap '/bin/mv "$HOME/index-before-export" "$CHECK_LIVE_INDEX"' EXIT
+        (
+            unset GIT_INDEX_FILE GIT_WORK_TREE
+            "$CHECK_REAL_GIT" -C "$CHECK_LINKED" update-index --cacheinfo "$CHECK_ALTERNATE_ENTRY"
+        )
+        printf 'swapped\n' > "$HOME/index-was-swapped"
+        "$CHECK_REAL_GIT" "$@"
+        exit
+    fi
+done
+exec "$CHECK_REAL_GIT" "$@"
+"#,
+    );
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    fixture.env.insert("CHECK_REAL_GIT".into(), git.into());
+    fixture.env.insert("CHECK_LINKED".into(), linked.into());
+    fixture.env.insert("CHECK_LIVE_INDEX".into(), index.into());
+    fixture
+        .env
+        .insert("CHECK_SWAP_COMMAND".into(), command.into());
+    fixture.env.insert(
+        "CHECK_ALTERNATE_ENTRY".into(),
+        format!("100644,{blob},implementation.txt").into(),
+    );
+    fixture.env.insert(
+        "PATH".into(),
+        std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&paths))).unwrap(),
+    );
+}
+
+#[test]
+fn verification_exports_the_approved_tree_during_a_concurrent_index_change() {
+    let (mut fixture, repo, id) = super::live::implemented();
+    swap_index_during(&mut fixture, &repo, &id, "checkout-index");
+    let checks = fixture.home.join("checks.yaml");
+    fixture.write_private(
+        &checks,
+        "- kind: test\n  argv: [/bin/sh, -c, 'cat implementation.txt > \"$HOME/checked-implementation\"']\n",
+    );
+    let mut terminal = open_verify(&fixture, &id, &checks);
+    terminal.send(b"run\n");
+    assert!(terminal.wait().success(), "{}", text(&terminal.output));
+    assert!(fixture.home.join("index-was-swapped").exists());
+    assert_checkout(&fixture, &repo, &id);
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("checked-implementation")).unwrap(),
+        "private implementation content\n"
+    );
+}
+
 #[test]
 fn failed_check_is_saved_and_never_replayed() {
     let (mut fixture, repo, id) = super::live::implemented();
