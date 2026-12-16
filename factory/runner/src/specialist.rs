@@ -162,7 +162,7 @@ fn copied_field(line: &str, key: &str, value: &Value) -> bool {
         return false;
     };
     field.trim().trim_matches(['"', '\'']) == key
-        && (text.trim() == value.to_string()
+        && (serde_json::from_str::<Value>(text).is_ok_and(|actual| &actual == value)
             || value
                 .as_str()
                 .is_some_and(|value| text.trim().trim_matches(['"', '\'']) == value))
