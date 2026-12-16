@@ -109,10 +109,39 @@ fn research_is_private_scoped_and_saved_with_dated_sources() {
 }
 
 #[test]
+fn research_saves_and_displays_uncertainties_without_claims() {
+    let response =
+        r#"{"findings":[],"uncertainties":["No accessible source covers this question."]}"#;
+    let mut fixture = Fixture::new();
+    stub(&mut fixture, "success");
+    fixture.env.insert("STUB_FINDINGS".into(), response.into());
+    fixture.init();
+    let result = research(&fixture, &question(&fixture));
+    assert!(result.status.success(), "{}", text(&result.stderr));
+    let summary = text(&result.stdout);
+    assert!(!summary.contains("No accessible source"));
+    let id = summary.split_whitespace().nth(1).unwrap();
+    let mut review = Terminal::spawn(&fixture, &["findings", id]);
+    assert!(review.wait().success());
+    assert!(text(&review.output).contains(response));
+}
+
+#[test]
 fn invalid_or_failed_research_is_not_saved_and_does_not_disclose_output() {
-    for mode in ["invalid", "failed"] {
+    for (mode, response) in [
+        ("invalid", FINDINGS),
+        ("failed", FINDINGS),
+        ("success", ""),
+        ("success", r#"{"findings":[],"uncertainties":[]}"#),
+        ("success", r#"{"findings":[],"uncertainties":["  "]}"#),
+        (
+            "success",
+            r#"{"findings":[{"claim":"Recovery is automatic."}],"uncertainties":["No accessible source covers this claim."]}"#,
+        ),
+    ] {
         let mut fixture = Fixture::new();
         stub(&mut fixture, mode);
+        fixture.env.insert("STUB_FINDINGS".into(), response.into());
         fixture.init();
         let output = research(&fixture, &question(&fixture));
         assert!(!output.status.success());
