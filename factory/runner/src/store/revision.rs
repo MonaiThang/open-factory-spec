@@ -4,7 +4,6 @@ use uuid::Uuid;
 
 use super::{
     Plan, Store, Submission, change, digest, display_text, fallback_summary, has_table, insert_one,
-    planning_profile,
 };
 use crate::failover::Outcome;
 use crate::settings::Profile;
@@ -182,12 +181,7 @@ pub(super) fn has_attempt(db: &Connection, id: Uuid) -> Result<bool> {
 }
 
 impl Store {
-    pub fn begin_revision(
-        &mut self,
-        plan: &Plan,
-        tree: &Prepared,
-        new_tree: bool,
-    ) -> Result<Revision> {
+    pub fn begin_revision(&mut self, plan: &Plan, tree: &Prepared) -> Result<Revision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -204,32 +198,7 @@ impl Store {
             !existing,
             "A revision planning attempt already exists. Check status and use revise --plan to supply a replacement."
         );
-        if new_tree {
-            ensure!(
-                plan.state == "revision_requested"
-                    && planning_profile(&tx, plan.id)?.is_none()
-                    && !has_attempt(&tx, plan.id)?,
-                "This workflow requires its registered planning checkout."
-            );
-            insert_one(
-                &tx,
-                "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path, git_dir)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                params![
-                    plan.id.to_string(),
-                    self.profile.name(),
-                    plan.revision,
-                    plan.digest(),
-                    plan.target.repository,
-                    plan.target.base,
-                    tree.path.to_str(),
-                    tree.git_dir
-                ],
-            )
-            .context("Cannot register the new revision checkout.")?;
-        } else {
-            confirm_tree(&tx, self.profile, plan, tree)?;
-        }
+        confirm_tree(&tx, self.profile, plan, tree)?;
         insert_one(
             &tx,
             "INSERT INTO revision_attempts (run_id, revision, profile, tool, request_sha256)
@@ -445,6 +414,10 @@ mod tests {
             git_dir: "checkout/.git/worktrees/planning".into(),
         };
         let plan = store.latest(id).unwrap();
+        store.reserve_worktree(&plan, &tree.path).unwrap();
+        store
+            .finish_worktree(&plan, &tree.path, &tree.git_dir)
+            .unwrap();
         (store, plan, tree)
     }
 
@@ -455,10 +428,10 @@ mod tests {
             .db
             .execute("ALTER TABLE plans DROP COLUMN stopped_at", [])
             .unwrap();
-        let attempt = store.begin_revision(&plan, &tree, true).unwrap();
+        let attempt = store.begin_revision(&plan, &tree).unwrap();
         assert!(attempt.input.contains("private proposal"));
         assert!(attempt.input.contains("private feedback"));
-        assert!(store.begin_revision(&plan, &tree, false).is_err());
+        assert!(store.begin_revision(&plan, &tree).is_err());
         store.check_revision(&plan, &tree, &attempt, None).unwrap();
 
         // A newly loaded plan with identical normalised feedback is still a different request.
@@ -502,13 +475,13 @@ mod tests {
                  BEGIN SELECT RAISE(IGNORE); END;",
             )
             .unwrap();
-        assert!(store.begin_revision(&plan, &tree, true).is_err());
+        assert!(store.begin_revision(&plan, &tree).is_err());
         assert!(matches!(
             store.worktree(&plan, &tree.path).unwrap(),
-            super::super::WorktreeState::Unprepared
+            super::super::WorktreeState::Ready(_)
         ));
         store.db.execute("DROP TRIGGER skip_attempt", []).unwrap();
-        let attempt = store.begin_revision(&plan, &tree, true).unwrap();
+        let attempt = store.begin_revision(&plan, &tree).unwrap();
         store
             .revision_fallback(&plan, &tree, &attempt, Outcome::Unavailable)
             .unwrap();
@@ -575,10 +548,6 @@ mod tests {
     #[test]
     fn a_change_request_binds_its_decision_and_reviewed_evidence() {
         let (mut store, plan, tree) = workflow(Decision::Approve);
-        store.reserve_worktree(&plan, &tree.path).unwrap();
-        store
-            .finish_worktree(&plan, &tree.path, &tree.git_dir)
-            .unwrap();
         let dispatch = Dispatch::simulate(Profile::Enterprise, &[]).unwrap();
         let check = Simulation {
             patch: "synthetic diff".into(),
@@ -596,7 +565,7 @@ mod tests {
                 Decision::Revise("Change evidence".into()),
             )
             .unwrap();
-        let attempt = store.begin_revision(&plan, &tree, false).unwrap();
+        let attempt = store.begin_revision(&plan, &tree).unwrap();
         assert!(
             attempt
                 .input

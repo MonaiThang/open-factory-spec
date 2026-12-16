@@ -289,7 +289,10 @@ fn ask_decision(
                 !feedback.trim().is_empty(),
                 "Revision feedback is required. No decision recorded."
             );
-            Ok(Decision::Revise(feedback.trim().to_owned()))
+            let feedback = store::display_text(feedback.trim().as_bytes()).context(
+                "Use feedback up to 64 KiB without control or invisible characters. No decision recorded.",
+            )?;
+            Ok(Decision::Revise(feedback))
         }
         _ => anyhow::bail!("No decision recorded."),
     }

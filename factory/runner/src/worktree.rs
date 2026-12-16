@@ -182,22 +182,39 @@ pub fn for_planning(id: Uuid, target: &Target) -> Result<Prepared> {
     Ok(Prepared { path, git_dir })
 }
 
-// Manual workflows may request their first agent draft before they have a
-// checkout. A recorded planning checkout must never be silently replaced.
-pub fn planning_checkout(store: &Store, plan: &Plan) -> Result<Option<Prepared>> {
-    match store.worktree(plan, &destination(plan.id, &plan.target)?)? {
-        WorktreeState::Unprepared => Ok(None),
-        WorktreeState::Preparing(_) => anyhow::bail!("The checkout is still being prepared."),
-        WorktreeState::Ready(saved) => verify_ready(&plan.target, saved).map(Some),
+pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
+    // A manual replacement may inherit an unfinished reservation. No worker
+    // has seen that checkout yet. Only prepare may complete it after approval.
+    if let WorktreeState::Ready(tree) =
+        store.worktree(plan, &destination(plan.id, &plan.target)?)?
+    {
+        verify_ready(&plan.target, tree)?;
     }
+    Ok(())
 }
 
-pub fn verify_before_approval(store: &Store, plan: &Plan) -> Result<()> {
-    planning_checkout(store, plan).map(|_| ())
+pub fn for_revision(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {
+    if plan.state == "approved" {
+        let WorktreeState::Ready(saved) =
+            store.worktree(plan, &destination(plan.id, &plan.target)?)?
+        else {
+            anyhow::bail!("A reviewed change requires its original checkout.");
+        };
+        return verify_ready(&plan.target, saved);
+    }
+    ensure!(
+        plan.workflow && plan.state == "revision_requested",
+        "An open revision request is required."
+    );
+    prepare_checkout(settings, store, plan)
 }
 
 pub fn prepare(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {
     plan.verify_saved_approval()?;
+    prepare_checkout(settings, store, plan)
+}
+
+fn prepare_checkout(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Prepared> {
     settings.verify_target(&plan.target)?;
     let initial = destination(plan.id, &plan.target)?;
     let parent = initial.parent().unwrap();

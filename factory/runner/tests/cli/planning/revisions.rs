@@ -247,6 +247,75 @@ fn revision_of_a_manual_workflow_creates_a_checkout_before_approval() {
 }
 
 #[test]
+fn failed_revision_checkout_allows_manual_recovery_and_preparation() {
+    let (mut fixture, repo) = registered_checkout();
+    planner(&mut fixture, &repo, "success");
+    let id = fixture.start_workflow_with_plan(&repo, PLAN);
+    let mut review = Terminal::review(&fixture, &id);
+    review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+    assert!(review.wait().success());
+
+    let git_worktrees = repo.path.join(".git/worktrees");
+    fs::write(&git_worktrees, "temporary obstruction").unwrap();
+    let failed = revise(&fixture, &id);
+    assert!(!failed.status.success());
+    assert!(text(&failed.stderr).contains("Git could not prepare the worktree"));
+    assert!(!fixture.home.join("calls").exists());
+    fs::remove_file(git_worktrees).unwrap();
+
+    let replacement = fixture.home.join("replacement");
+    fixture.write_private(&replacement, REVISED);
+    let recovered = fixture
+        .command()
+        .args(["revise", &id, "--plan"])
+        .arg(&replacement)
+        .output()
+        .unwrap();
+    assert!(recovered.status.success(), "{}", text(&recovered.stderr));
+    let mut review = Terminal::review(&fixture, &id);
+    review.send(b"approve\n");
+    assert!(review.wait().success(), "{}", text(&review.output));
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    assert!(fixture.cli(["simulate", &id]).status.success());
+}
+
+#[test]
+fn invalid_revision_feedback_can_be_corrected_at_either_gate() {
+    for (command, pending) in [
+        ("review", "revision 1  pending  workflow"),
+        ("review-change", "simulated change pending"),
+    ] {
+        let (mut fixture, repo) = registered_checkout();
+        planner(&mut fixture, &repo, "success");
+        let id = fixture.start_workflow_with_plan(&repo, PLAN);
+        if command == "review-change" {
+            let mut approve = Terminal::review(&fixture, &id);
+            approve.send(b"approve\n");
+            assert!(approve.wait().success());
+            assert!(fixture.cli(["prepare", &id]).status.success());
+            assert!(fixture.cli(["simulate", &id]).status.success());
+        }
+
+        let mut review = Terminal::open(&fixture, command, &id);
+        review.send("revise\nPlease clarify\u{a0}the scope\n".as_bytes());
+        assert!(
+            !review.wait().success(),
+            "{command}: {}",
+            text(&review.output)
+        );
+        assert!(text(&fixture.status(Some(&id)).stdout).contains(pending));
+
+        let mut review = Terminal::open(&fixture, command, &id);
+        review.send(format!("revise\n{FEEDBACK}\n").as_bytes());
+        assert!(review.wait().success(), "{}", text(&review.output));
+        assert!(revise(&fixture, &id).status.success());
+        let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+        assert!(prompt.contains(FEEDBACK));
+    }
+}
+
+#[test]
 fn stopping_during_agent_revision_prevents_a_late_plan_from_being_saved() {
     let (fixture, _repo, id) = requested_plan();
     let mut stop = Terminal::review(&fixture, &id);

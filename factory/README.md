@@ -136,7 +136,8 @@ nor `status` calls an agent.
 
 ### Request a revised plan
 
-Choose `revise` and enter feedback during plan or change review. Supply
+Choose `revise` and enter one line of feedback during plan or change
+review. The plan's text and size limits also apply to feedback. Supply
 your own replacement with `revise RUN-ID --plan "PLAN"`. For an enterprise
 workflow, you can instead authorise the same planner route and fallback
 rules to draft a replacement.
@@ -155,7 +156,9 @@ Each feedback request allows one agent attempt, including any fallback.
 If it fails or is interrupted, check `status RUN-ID`, wait for the tool to
 stop and inspect the checkout. Supply a manual replacement or close the
 request. Repeating `--agent` cannot replay that attempt. Stopping during
-planning prevents a late result from replacing the plan.
+planning prevents a late result from replacing the plan. If checkout
+preparation failed before a planner was assigned, you may retry
+`revise RUN-ID --agent` after resolving the Git issue.
 
 ## Resume a workflow after an interruption
 

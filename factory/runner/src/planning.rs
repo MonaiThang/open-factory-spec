@@ -66,14 +66,8 @@ pub fn revise(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Str
     );
     settings.verify_target(&plan.target)?;
     plan.text()?;
-    let (tree, new_tree) = match worktree::planning_checkout(store, plan)? {
-        Some(tree) => (tree, false),
-        None if plan.state == "revision_requested" => {
-            (worktree::for_planning(plan.id, &plan.target)?, true)
-        }
-        None => bail!("A reviewed change requires its original checkout."),
-    };
-    let revision = store.begin_revision(plan, &tree, new_tree)?;
+    let tree = worktree::for_revision(settings, store, plan)?;
+    let revision = store.begin_revision(plan, &tree)?;
     planner.draft(
         store,
         &plan.target,

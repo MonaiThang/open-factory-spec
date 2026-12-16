@@ -368,7 +368,6 @@ impl Store {
                 .execute(
                     "UPDATE worktrees SET revision=?1, digest=?2
                  WHERE run_id=?3 AND revision=?1-1 AND profile=?4 AND repository=?5 AND base=?6
-                   AND git_dir IS NOT NULL
                    AND digest=(SELECT digest FROM plans WHERE run_id=?3 AND revision=?1-1)",
                     params![
                         revision,
@@ -598,8 +597,8 @@ impl Store {
                 "INSERT INTO worktrees (run_id, profile, revision, digest, repository, base, path)
                  SELECT run_id, profile, revision, digest, repository, base, ?1
                  FROM plans JOIN workflow_runs USING (run_id, profile)
-                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state='approved'
-                   AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
+                 WHERE run_id=?2 AND profile=?3 AND revision=?4 AND state=?10
+                   AND state IN ('approved', 'revision_requested') AND digest=?5 AND checkout=?6 AND repository=?7 AND base=?8 AND decided_at=?9
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?4)",
                 params![
                     path.to_str().context("Worktree path must be UTF-8.")?,
@@ -610,7 +609,7 @@ impl Store {
                     plan.target.path,
                     plan.target.repository,
                     plan.target.base,
-                    plan.decided_at
+                    plan.decided_at, plan.state
                 ],
             )
             .context("Cannot reserve the worktree. Check resume before retrying.")?;
@@ -631,7 +630,7 @@ impl Store {
                        SELECT 1 FROM plans JOIN workflow_runs USING (run_id, profile)
                        WHERE run_id=?2 AND profile=?4 AND revision=?5 AND digest=?6
                          AND repository=?7 AND base=?8 AND checkout=?9
-                         AND state='approved' AND decided_at=?10 AND plan=?11
+                         AND state=?12 AND state IN ('approved', 'revision_requested') AND decided_at=?10 AND plan=?11
                    )
                    AND NOT EXISTS (SELECT 1 FROM plans WHERE run_id=?2 AND revision>?5)",
                 params![
@@ -645,7 +644,7 @@ impl Store {
                     plan.target.base,
                     plan.target.path,
                     plan.decided_at,
-                    plan.bytes
+                    plan.bytes, plan.state
                 ],
             )
             .context("Cannot reserve a replacement worktree.")?;
