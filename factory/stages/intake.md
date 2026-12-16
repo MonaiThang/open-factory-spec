@@ -12,10 +12,13 @@
    in the shared scope without private identifiers.
    - For an approved trigger, verify its source. Record the source, event
      reference and approved event details.
-   - For an explicitly requested skill, require an exact name match in
+   - For an explicitly requested skill, require one entry with that exact name in
      `specialistSkills.enterprise.grok-build` in private `settings.yaml`.
-     Stop if the skill is unlisted or `grok inspect` cannot confirm it is
-     enabled at the approved source. Record the name and source.
+     Compare its `source.type` and `source.path` with `grok inspect --json`
+     in the target checkout. Stop for an unlisted, disabled or ambiguous
+     skill, a name-only entry or a missing or different source. Follow the
+     [setup guide](../SETUP.md#restore-approved-enterprise-skills) to confirm
+     a source with the owner. Record the verified name and source privately.
 4. Mark research as requested only for an explicit internal search question.
    Limit the researcher's input to the approved question.
    For a research-only request, skip checkout preparation and return the

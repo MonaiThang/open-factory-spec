@@ -13,5 +13,6 @@ work, changelogs and generated files. Never register a new trigger, start
 a swarm, publish changes or send external messages as part of this step.
 
 Return the local result, checks performed and any side effects. Keep private
-trigger references, event details and skill names out of the diff, artefacts
-and reports. If the outcome is uncertain, stop before repeating the action.
+trigger references, event details, skill names and sources out of the diff,
+artefacts and reports. If the outcome is uncertain, stop before repeating
+the action.

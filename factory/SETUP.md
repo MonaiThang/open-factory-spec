@@ -217,7 +217,7 @@ private data. Preserve existing permissions.
 To migrate from another computer, ask the owner to transfer `repositories.yaml`,
 optional `settings.yaml`, and selected folders from `skills/` in the old
 `$config`. Use an approved encrypted transfer to a private folder outside
-Git. Exclude credentials, run history, databases, and approvals.
+Git. Exclude credentials, run history, databases and run approvals.
 
 Review the transferred files locally. Keep a private backup of each
 existing file before editing it. If either YAML file uses UTF-16 or a
@@ -272,10 +272,28 @@ executables:
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
 ```
 
-For enterprise use, add only the exact skill names the owner approves to
-`specialistSkills.enterprise.grok-build` in this private file. A missing or
-empty list means no specialist skills are approved. Keep skill names out of
-the public checkout.
+For enterprise use, keep one entry per approved Grok skill in
+`specialistSkills.enterprise.grok-build`. A missing or empty list means
+no specialist skills are approved. After the
+[source check in step 4](#restore-approved-enterprise-skills), record the
+exact `name`, `source.type` and `source.path` in private `settings.yaml`.
+Update the existing `specialistSkills` section as in this fictional Linux
+example.
+
+```yaml
+specialistSkills:
+  enterprise:
+    grok-build:
+      - name: 'example-skill'
+        source:
+          type: 'user'
+          path: '/home/example/.grok/skills/example-skill/SKILL.md'
+```
+
+Use the path Grok reports on this machine, including the filename. On
+Windows, single quotes preserve backslashes. Keep real names and sources
+out of Git and setup reports. The Rust runner currently reads only `profile`
+from `settings.yaml`. A successful `init` does not verify skills.
 
 ## 4. Check the requested tools
 
@@ -357,21 +375,32 @@ bin directory. Verify the original `agent` still resolves to the same tool.
 
 ### Restore approved enterprise skills
 
-Skip this step if the private list in step 3 is empty. A copy under
+Skip this step if no enterprise skills are requested or listed. A copy under
 `$config/skills/` alone does not install a [Grok skill](https://docs.grok.com/build/features/skills-plugins-marketplaces).
 
-1. Run `grok inspect` privately. Keep any enabled skill that matches the
-   approved name and source. Check existing installations in
-   `$HOME/.agents/skills/` and `$HOME/.grok/skills/` before adding a copy.
+1. Run [`grok inspect --json`](https://docs.grok.com/build/cli/reference)
+   privately outside Git checkouts. Compare each requested skill with the
+   owner's private settings. Check both `$HOME/.agents/skills/` and
+   `$HOME/.grok/skills/` before adding a copy. Both can report the same
+   name and source type with different paths.
 2. For each missing skill, use the owner's approved installer or restore
    the reviewed folder from private storage. For a manual install, copy the
    complete folder to `$HOME/.grok/skills/<skill>` on Unix or
    `$HOME\.grok\skills\<skill>` in PowerShell. Check that it contains
    `SKILL.md` and any referenced resources. Ask before replacing files.
-3. Run [`grok inspect --json`](https://docs.grok.com/build/cli/reference).
-   Check the exact name and source. Confirm `userInvocable` is true and
-   `collidesWith` is empty for each requested skill. If a skill is missing,
-   disabled or ambiguous, keep that task unavailable. Report counts only.
+3. Run `grok inspect --json` again after any installation. In `skills`,
+   require one enabled match for the exact name, with `userInvocable` set
+   to `true` and `collidesWith` absent or empty. Require both `source.type`
+   and `source.path`. If any check fails, keep the skill unavailable.
+   Otherwise compare both values with the approved entry, if present.
+4. For a new skill, an older name-only entry or a changed source (including
+   a new home directory), ask the owner to confirm the exact source privately
+   before adding or replacing the entry. Never infer approval from the
+   installed copy. If the owner has already confirmed this exact source on
+   this machine, use that confirmation.
+
+For an unconfirmed or unverifiable skill, preserve the existing settings,
+count the skill as unavailable and continue setting up the other tools.
 
 ### Verify free OpenCode models for experiments
 
@@ -441,8 +470,10 @@ PowerShell. Replace the example with the actual path. Run
 `git -C "$checkout" rev-parse --show-toplevel`. Verify the forge, owner,
 and repository name against the local `origin`. Keep remote URLs private.
 Preserve the current branch and all uncommitted files. In each verified
-enterprise checkout, repeat the [skill check](#restore-approved-enterprise-skills)
-with `grok inspect --json` to catch conflicts with project skills.
+enterprise checkout, run `grok inspect --json` again and repeat the
+[name and source check](#restore-approved-enterprise-skills). If a project
+skill conflicts with or replaces the approved source, keep the task
+unavailable there and leave the private entry unchanged.
 
 Back up any existing repository list privately. Merge approved entries in
 `$config/repositories.yaml` by forge, owner, and name. Check with the owner
