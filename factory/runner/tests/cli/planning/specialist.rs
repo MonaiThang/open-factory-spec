@@ -161,6 +161,44 @@ fn assert_specialist_private(fixture: &Fixture, output: &Output) {
 }
 
 #[test]
+fn specialist_rehearsals_use_only_grok_and_keep_both_reviewers_eligible() {
+    for available in [true, false] {
+        let (fixture, repo) = grok();
+        let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);
+        let outcome = if available { "success" } else { "unavailable" };
+        let result = fixture.cli(["simulate", &id, "--outcomes", outcome]);
+        assert_eq!(result.status.success(), available);
+        assert_specialist_private(&fixture, &result);
+        let resumed = fixture.cli(["resume", &id]);
+        let summary = text(&resumed.stdout);
+        assert!(
+            summary.contains(&format!("grok-build {outcome}")),
+            "{summary}"
+        );
+        assert!(!summary.contains("codex") && !summary.contains("claude-code"));
+        if available {
+            let mut review = Terminal::open_args(
+                &fixture,
+                &["review-change", &id, "--outcomes", "unavailable,success"],
+            );
+            let shown = text(&review.output);
+            assert!(
+                shown.contains("Simulated contributors  grok-build"),
+                "{shown}"
+            );
+            assert!(shown.contains("Simulated reviewer  codex"), "{shown}");
+            review.send(b"approve\n");
+            assert!(review.wait().success());
+        }
+        assert!(!fixture.home.join("grok-sessions").exists());
+        assert_eq!(
+            fs::read_to_string(fixture.home.join("calls")).unwrap(),
+            "call\n"
+        );
+    }
+}
+
+#[test]
 fn resume_directs_an_approved_specialist_to_live_implementation() {
     let (fixture, repo) = grok();
     let id = approved(&fixture, &repo, &format!("skill: {SKILL}\n"), SKILL);

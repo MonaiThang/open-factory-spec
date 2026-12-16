@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn a_change_request_binds_its_decision_and_reviewed_evidence() {
         let (mut store, plan, tree) = workflow(Decision::Approve);
-        let dispatch = Dispatch::simulate(Profile::Enterprise, &[]).unwrap();
+        let dispatch = Dispatch::simulate(Profile::Enterprise, false, &[]).unwrap();
         let check = Simulation {
             patch: "synthetic diff".into(),
             exit_code: 0,

@@ -110,7 +110,7 @@ fn history(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
         );
         let dispatch: Dispatch =
             serde_yaml_ng::from_str(&attempts).context("Cannot decode simulated attempts.")?;
-        dispatch.validate(profile)?;
+        dispatch.validate(profile, plan.specialist.is_some())?;
         history.contributors.include(Some(&dispatch));
         if revision == plan.revision {
             ensure!(
