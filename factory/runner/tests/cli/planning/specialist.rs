@@ -514,7 +514,12 @@ fn trigger_details_must_match_private_approval_and_never_appear_in_a_patch() {
 
 #[test]
 fn structured_trigger_keys_and_numbers_cannot_be_staged_in_a_patch() {
-    for leaked in ["synthetic-private-case-reference", "9837421", "caseRef: 7"] {
+    for leaked in [
+        "synthetic-private-case-reference",
+        "9837421",
+        "caseRef: 7",
+        r#"{"public":true,"caseRef":7}"#,
+    ] {
         let (fixture, repo) = grok();
         let settings_path = fixture.config.join("settings.yaml");
         let mut settings: serde_json::Value =

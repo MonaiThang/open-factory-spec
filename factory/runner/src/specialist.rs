@@ -115,9 +115,10 @@ impl Selection {
                         .any(|value| contains_private_text(line, value))
             }
             Approved::Trigger(trigger) => {
+                let structured = serde_json::from_str(line.trim().trim_end_matches(',')).ok();
                 contains_private_text(line, &trigger.source)
                     || contains_private_text(line, &trigger.event)
-                    || details_in_line(&trigger.details, line)
+                    || details_in_line(&trigger.details, line, structured.as_ref())
             }
         })
     }
@@ -154,18 +155,36 @@ fn contains_private_text(line: &str, value: &str) -> bool {
     }
 }
 
-fn details_in_line(details: &Value, line: &str) -> bool {
+fn details_in_line(details: &Value, line: &str, structured: Option<&Value>) -> bool {
     match details {
         Value::String(value) => value
             .lines()
             .any(|value| contains_private_text(line, value)),
         Value::Number(value) => contains_private_text(line, &value.to_string()),
-        Value::Array(values) => values.iter().any(|value| details_in_line(value, line)),
+        Value::Array(values) => values
+            .iter()
+            .any(|value| details_in_line(value, line, structured)),
         Value::Object(values) => values.iter().any(|(key, value)| {
             contains_private_text(line, key)
                 || copied_field(line, key, value)
-                || details_in_line(value, line)
+                || structured.is_some_and(|actual| contains_json_field(actual, key, value))
+                || details_in_line(value, line, structured)
         }),
+        _ => false,
+    }
+}
+
+fn contains_json_field(actual: &Value, key: &str, expected: &Value) -> bool {
+    match actual {
+        Value::Object(fields) => {
+            fields.get(key) == Some(expected)
+                || fields
+                    .values()
+                    .any(|value| contains_json_field(value, key, expected))
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|value| contains_json_field(value, key, expected)),
         _ => false,
     }
 }
@@ -690,5 +709,32 @@ fn call(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn specialist_rejects_short_private_fields_in_compact_json() {
+        let selection = Selection(Approved::Trigger(Trigger {
+            source: "synthetic-source".into(),
+            event: "synthetic-event".into(),
+            details: json!({"caseRef": 7, "flag": false}),
+        }));
+        let leaked = concat!(
+            "diff --git a/cases.json b/cases.json\n",
+            "--- a/cases.json\n+++ b/cases.json\n",
+            "@@ -0,0 +1 @@\n",
+            "+{\"public\":true,\"caseRef\":7}\n",
+        );
+        assert!(selection.appears_in(leaked, ""));
+        assert!(selection.appears_in(
+            &leaked.replace("\"caseRef\":7", "\"nested\":[{\"flag\":false}]"),
+            ""
+        ));
+        assert!(!selection.appears_in(&leaked.replace("\"caseRef\":7", "\"caseRef\":8"), ""));
+        assert!(!selection.appears_in(&leaked.replace("caseRef", "publicRef"), ""));
     }
 }
