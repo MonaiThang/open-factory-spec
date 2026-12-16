@@ -8,6 +8,117 @@ use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
+#[cfg(target_os = "macos")]
+mod macos_acl {
+    use std::ffi::{CString, c_char, c_int, c_void};
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::{NonNull, null_mut};
+
+    use anyhow::{Context, Result, ensure};
+    use nix::libc::{EINVAL, ENOENT, ENOTSUP, uid_t};
+
+    const ACL_TYPE_EXTENDED: c_int = 0x100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    const ACL_NEXT_ENTRY: c_int = -1;
+    const ACL_EXTENDED_ALLOW: c_int = 1;
+    const ACL_EXTENDED_DENY: c_int = 2;
+    // sys/acl.h: add_file, delete, add_subdirectory, delete_child,
+    // writeattr, writeextattr, writesecurity and chown.
+    const MODIFY_DIRECTORY: u64 =
+        (1 << 2) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13);
+    const INSPECT_ERROR: &str = "Cannot inspect private storage ACLs.";
+
+    unsafe extern "C" {
+        fn acl_get_link_np(path: *const c_char, acl_type: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, id: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+        fn acl_get_permset_mask_np(entry: *mut c_void, mask: *mut u64) -> c_int;
+        fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
+        fn acl_free(value: *mut c_void) -> c_int;
+        fn mbr_uid_to_uuid(uid: uid_t, uuid: *mut u8) -> c_int;
+    }
+
+    struct Allocation(NonNull<c_void>);
+
+    impl Drop for Allocation {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper owns an allocation returned by the ACL API.
+            unsafe { acl_free(self.0.as_ptr()) };
+        }
+    }
+
+    pub(super) fn check(path: &Path, owner: uid_t, private: bool) -> Result<()> {
+        let path = CString::new(path.as_os_str().as_bytes()).context(INSPECT_ERROR)?;
+        // SAFETY: path is a NUL-terminated string valid for this call.
+        let raw_acl = unsafe { acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED) };
+        let Some(acl) = NonNull::new(raw_acl).map(Allocation) else {
+            // Darwin returns ENOENT when the object has no extended ACL.
+            ensure!(
+                matches!(
+                    io::Error::last_os_error().raw_os_error(),
+                    Some(ENOENT | ENOTSUP)
+                ),
+                INSPECT_ERROR
+            );
+            return Ok(());
+        };
+
+        let restricted = if private { u64::MAX } else { MODIFY_DIRECTORY };
+        let mut id = ACL_FIRST_ENTRY;
+        loop {
+            let mut entry = null_mut();
+            // SAFETY: acl remains live until the loop finishes. The returned entry is borrowed.
+            let result = unsafe { acl_get_entry(acl.0.as_ptr(), id, &mut entry) };
+            if result == -1 {
+                // Darwin returns EINVAL when there are no more entries.
+                ensure!(
+                    io::Error::last_os_error().raw_os_error() == Some(EINVAL),
+                    INSPECT_ERROR
+                );
+                return Ok(());
+            }
+            ensure!(result == 0 && !entry.is_null(), INSPECT_ERROR);
+            id = ACL_NEXT_ENTRY;
+            let mut tag = 0;
+            let mut mask = 0;
+            // SAFETY: entry belongs to the live ACL and both output buffers are valid.
+            unsafe {
+                ensure!(acl_get_tag_type(entry, &mut tag) == 0, INSPECT_ERROR);
+                if tag == ACL_EXTENDED_DENY {
+                    continue;
+                }
+                ensure!(tag == ACL_EXTENDED_ALLOW, INSPECT_ERROR);
+                ensure!(
+                    acl_get_permset_mask_np(entry, &mut mask) == 0,
+                    INSPECT_ERROR
+                );
+            }
+            if mask & restricted == 0 {
+                continue;
+            }
+            let mut owner_uuid = [0; 16];
+            // SAFETY: entry is live, and Darwin writes a UUID into the 16-byte buffer.
+            let qualifier = unsafe {
+                ensure!(
+                    mbr_uid_to_uuid(owner, owner_uuid.as_mut_ptr()) == 0,
+                    INSPECT_ERROR
+                );
+                NonNull::new(acl_get_qualifier(entry))
+            }
+            .map(Allocation)
+            .context(INSPECT_ERROR)?;
+            // SAFETY: an allow entry's qualifier is a UUID allocated by the ACL API.
+            let grantee = unsafe { qualifier.0.cast::<[u8; 16]>().as_ref() };
+            ensure!(
+                grantee == &owner_uuid,
+                "Remove non-owner access from private storage ACLs."
+            );
+        }
+    }
+}
+
 pub fn roots() -> Result<(PathBuf, PathBuf)> {
     #[cfg(windows)]
     {
@@ -124,7 +235,8 @@ fn check_location(path: &Path) -> Result<()> {
         {
             use std::os::unix::fs::MetadataExt;
             let owner = nix::unistd::geteuid().as_raw();
-            if ancestor == path {
+            let private = ancestor == path;
+            if private {
                 ensure!(
                     info.uid() == owner && info.mode() & 0o077 == 0,
                     "Private files and directories must have owner-only access."
@@ -136,6 +248,8 @@ fn check_location(path: &Path) -> Result<()> {
                     "Check ownership and write access above private storage."
                 );
             }
+            #[cfg(target_os = "macos")]
+            macos_acl::check(ancestor, info.uid(), private)?;
         }
     }
     Ok(())
@@ -258,4 +372,65 @@ pub fn prepare_database(state: &Path, profile: &str, create: bool) -> Result<Pat
     }
     ensure!(path.is_file(), "Run init before accessing plans.");
     Ok(path)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    fn add_acl(path: &Path, entry: &str) {
+        assert!(
+            Command::new("/bin/chmod")
+                .args(["+a", entry])
+                .arg(path)
+                .output()
+                .unwrap()
+                .status
+                .success(),
+            "Cannot add the test ACL."
+        );
+    }
+
+    #[test]
+    fn macos_private_file_rejects_non_owner_allows_but_accepts_denies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("plan");
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let owner = nix::unistd::User::from_uid(nix::unistd::geteuid())
+            .unwrap()
+            .unwrap();
+        add_acl(&path, "everyone deny write");
+        add_acl(&path, &format!("user:{} allow read", owner.name));
+        assert!(open_plan(&path).is_ok());
+        add_acl(&path, "everyone allow read");
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let error = open_plan(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Remove non-owner access from private storage ACLs."
+        );
+    }
+
+    #[test]
+    fn macos_private_directories_reject_access_and_unsafe_ancestor_acls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        add_acl(&path, "everyone allow list");
+        assert!(directory(&path, false).is_err());
+        let child = path.join("state");
+        assert!(directory(&child, true).is_ok());
+        add_acl(&path, "everyone allow add_file");
+        let error = directory(&child, false).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Remove non-owner access from private storage ACLs."
+        );
+    }
 }

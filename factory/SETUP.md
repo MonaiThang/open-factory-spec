@@ -176,6 +176,10 @@ ls -l "$config/repositories.yaml"
 
 Expect owner-only access on new directories (`700`) and the repository
 list (`600`). Flag wider permissions on existing files for review.
+On macOS, use `ls -lde` on the private directories and files as well.
+An access control list can grant access even with these modes. Review
+any entries granting other accounts access, including inherited entries,
+with the owner before proceeding. Preserve existing access rules.
 
 ### Native Windows
 
