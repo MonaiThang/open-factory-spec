@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::{Decision, Plan, Store, digest, has_table};
+use super::{Decision, Plan, Store, digest, has_table, insert_one};
 use crate::change_review::{Review, SavedReview};
 use crate::failover::{Contributors, Dispatch, Outcome};
 use crate::settings::Profile;
@@ -221,7 +221,8 @@ impl Store {
         let digest = review_digest(evidence, &report.contributors, &raw);
         tx.execute_batch(include_str!("../schema.sql"))
             .context("Cannot initialise change reviews.")?;
-        tx.execute(
+        insert_one(
+            &tx,
             "INSERT INTO change_reviews (run_id, revision, review, review_sha256, state)
              VALUES (?, ?, ?, ?, ?)",
             params![plan.id.to_string(), plan.revision, raw, digest, state],

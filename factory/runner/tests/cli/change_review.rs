@@ -43,6 +43,34 @@ fn assert_no_saved_review_content(fixture: &Fixture, output: &str) {
 
 #[cfg(unix)]
 #[test]
+fn an_unsaved_review_is_never_presented_for_a_decision() {
+    let (fixture, _, id) = super::simulation::prepared_workflow();
+    assert!(fixture.cli(["simulate", &id]).status.success());
+    let db = fixture.enterprise_db();
+    db.execute_batch(
+        "CREATE TRIGGER ignore_review BEFORE INSERT ON change_reviews
+         BEGIN SELECT RAISE(IGNORE); END;",
+    )
+    .unwrap();
+    let mut failed = Terminal::spawn(&fixture, &["review-change", &id]);
+    assert!(!failed.wait().success());
+    let output = text(&failed.output);
+    assert!(
+        output.contains("Cannot save the simulated review"),
+        "{output}"
+    );
+    assert!(!output.contains("stop > "));
+    assert_no_saved_review_content(&fixture, &output);
+
+    db.execute_batch("DROP TRIGGER ignore_review").unwrap();
+    let mut retry = Terminal::open(&fixture, "review-change", &id);
+    retry.send(b"approve\n");
+    assert!(retry.wait().success());
+    assert_change_state(&fixture, &id, "change approved");
+}
+
+#[cfg(unix)]
+#[test]
 fn successful_change_review_shows_evidence_and_records_approval() {
     let (fixture, _repo, id) = super::simulation::prepared_workflow();
     let simulated = fixture.cli(["simulate", &id]);

@@ -108,6 +108,17 @@ pub struct Store {
     profile: Profile,
 }
 
+// Statement::insert requires exactly one row, even if a trigger silently
+// skips the write. Propagate the error before committing any related rows.
+fn insert_one(
+    tx: &Transaction<'_>,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> rusqlite::Result<()> {
+    tx.prepare(sql)?.insert(params)?;
+    Ok(())
+}
+
 fn has_table(db: &Connection, table: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
@@ -252,7 +263,8 @@ impl Store {
             // existing runs, even when a manual plan is revised or approved.
             tx.execute_batch(include_str!("schema.sql"))
                 .context("Cannot initialise workflow storage.")?;
-            tx.execute(
+            insert_one(
+                &tx,
                 "INSERT INTO workflow_runs (run_id, profile) VALUES (?, ?)",
                 params![id.to_string(), self.profile.name()],
             )

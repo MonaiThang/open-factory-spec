@@ -257,28 +257,37 @@ fn concurrent_simulations_save_one_result_and_replays_leave_it_intact() {
 fn an_interrupted_save_leaves_no_partial_evidence_and_can_be_retried() {
     let (fixture, _repo, id) = prepared_workflow();
     let db = fixture.enterprise_db();
-    db.execute_batch(
-        "CREATE TRIGGER interrupt_simulation AFTER INSERT ON simulations
-         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
-    )
-    .unwrap();
-    let interrupted = fixture.cli(["simulate", &id, "--outcomes", "rate-limited"]);
-    assert!(!interrupted.status.success());
-    assert!(!text(&interrupted.stderr).contains("passed"));
-    let attempts: i64 = db
-        .query_row("SELECT count(*) FROM simulation_dispatches", [], |r| {
-            r.get(0)
-        })
+    for (timing, failure) in [
+        ("AFTER", "RAISE(ABORT, 'interrupted')"),
+        ("BEFORE", "RAISE(IGNORE)"),
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER interrupt_simulation {timing} INSERT ON simulations
+             BEGIN SELECT {failure}; END;"
+        ))
         .unwrap();
-    assert_eq!(
-        attempts, 0,
-        "the attempt history must roll back with the failed check save"
-    );
-    let resumed = fixture.cli(["resume", &id]);
-    assert!(resumed.status.success());
-    assert!(text(&resumed.stdout).contains("worktree ready"));
-    db.execute_batch("DROP TRIGGER interrupt_simulation")
-        .unwrap();
+        let interrupted = fixture.cli(["simulate", &id, "--outcomes", "rate-limited"]);
+        assert!(!interrupted.status.success());
+        assert!(!text(&interrupted.stderr).contains("passed"));
+        let rows: (i64, i64) = db
+            .query_row(
+                "SELECT (SELECT count(*) FROM simulation_dispatches),
+                        (SELECT count(*) FROM simulations)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            rows,
+            (0, 0),
+            "attempts and evidence must roll back together"
+        );
+        let resumed = fixture.cli(["resume", &id]);
+        assert!(resumed.status.success());
+        assert!(text(&resumed.stdout).contains("worktree ready"));
+        db.execute_batch("DROP TRIGGER interrupt_simulation")
+            .unwrap();
+    }
     let retry = fixture.cli(["simulate", &id, "--outcomes", "rate-limited"]);
     assert!(retry.status.success(), "{}", text(&retry.stderr));
     assert!(text(&retry.stdout).contains("passed"));

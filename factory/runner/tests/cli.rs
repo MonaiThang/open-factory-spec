@@ -392,29 +392,31 @@ fn closed_output_preserves_committed_writes_and_real_errors() {
 
 #[test]
 fn workflow_start_rolls_back_the_plan_if_opt_in_cannot_be_saved() {
-    let fixture = Fixture::new();
-    let repo = fixture.repo("checkout", "demo");
-    fixture.set_repositories(&[repo.config()], &[]);
-    fixture.init();
-    let db = rusqlite::Connection::open(fixture.state.join("enterprise/runs.sqlite3")).unwrap();
-    db.execute_batch(
-        "CREATE TRIGGER fail_workflow BEFORE INSERT ON workflow_runs
-         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
-    )
-    .unwrap();
+    let (fixture, repo) = registered_checkout();
+    let db = fixture.enterprise_db();
     let plan = fixture.home.join("plan.md");
     fixture.write_private(&plan, "private proposal");
-    let failed = fixture
-        .command()
-        .args(["start", "--workflow"])
-        .arg(&repo.path)
-        .arg("--plan")
-        .arg(plan)
-        .output()
+    for failure in ["RAISE(ABORT, 'interrupted')", "RAISE(IGNORE)"] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_workflow BEFORE INSERT ON workflow_runs
+             BEGIN SELECT {failure}; END;"
+        ))
         .unwrap();
-    assert!(!failed.status.success());
-    assert!(text(&failed.stderr).contains("Cannot save workflow"));
-    assert!(text(&fixture.status(None).stdout).contains("No runs"));
+        let failed = fixture
+            .command()
+            .args(["start", "--workflow"])
+            .arg(&repo.path)
+            .arg("--plan")
+            .arg(&plan)
+            .output()
+            .unwrap();
+        assert!(!failed.status.success(), "{}", text(&failed.stdout));
+        assert!(text(&failed.stderr).contains("Cannot save workflow"));
+        assert!(text(&fixture.status(None).stdout).contains("No runs"));
+        db.execute_batch("DROP TRIGGER fail_workflow").unwrap();
+    }
+    let id = fixture.start_workflow_with_plan(&repo, "private proposal");
+    assert!(text(&fixture.status(Some(&id)).stdout).contains("pending  workflow"));
     let manual = fixture.start(&repo, "review only");
     assert!(!fixture.cli(["resume", &manual]).status.success());
 }

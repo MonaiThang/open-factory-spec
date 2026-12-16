@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, named_params, params};
 use sha2::{Digest, Sha256};
 
-use super::{Plan, Store, has_table};
+use super::{Plan, Store, has_table, insert_one};
 use crate::failover::{Contributors, Dispatch};
 use crate::settings::Profile;
 use crate::simulation::{CHECK, PausedImplementation, Report, Simulation};
@@ -271,7 +271,8 @@ impl Store {
         if inserted == 1
             && let Some(result) = check
         {
-            tx.execute(
+            insert_one(
+                &tx,
                 "INSERT INTO simulations (run_id, revision, profile, plan_digest, approved_at,
                     base, git_dir, patch, check_name, exit_code, evidence_sha256)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
