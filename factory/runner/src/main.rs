@@ -8,6 +8,7 @@ mod independent;
 mod live;
 mod planning;
 mod private;
+mod research;
 mod settings;
 mod simulation;
 mod store;
@@ -39,12 +40,24 @@ struct Cli {
 enum Command {
     /// Check the registered repositories and initialise private SQLite state.
     Init,
+    /// Search internal sources with Rovo Dev. May consume credits.
+    Research {
+        #[arg(long)]
+        question: PathBuf,
+        #[arg(long)]
+        jira: Option<String>,
+    },
+    /// Read private dated sources and findings in a terminal.
+    Findings { id: Uuid },
     /// Request an enterprise plan from Codex with Claude Code as a fallback.
     Plan {
         checkout: PathBuf,
         /// Private request file outside Git. The resulting plan requires terminal review.
         #[arg(long)]
         request: PathBuf,
+        /// Include the cited findings from an earlier enterprise search.
+        #[arg(long)]
+        research: Option<Uuid>,
     },
     /// Save the first plan for a registered checkout.
     Start {
@@ -123,7 +136,21 @@ fn run(command: Command) -> Result<()> {
                 settings.profile.name()
             )
         }
-        Command::Plan { checkout, request } => planning::run(&settings, &checkout, &request)?,
+        Command::Research { question, jira } => {
+            research::run(&settings, &question, jira.as_deref())?
+        }
+        Command::Findings { id } => {
+            ensure!(
+                io::stdin().is_terminal() && io::stdout().is_terminal(),
+                "Findings require a private terminal."
+            );
+            return show_status(&[research::read(&settings, id)?]);
+        }
+        Command::Plan {
+            checkout,
+            request,
+            research,
+        } => planning::run(&settings, &checkout, &request, research)?,
         Command::Start {
             checkout,
             plan,

@@ -20,7 +20,7 @@ mod independent;
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 
-fn planner(fixture: &mut Fixture, repo: &Repo, mode: &str) {
+pub(super) fn planner(fixture: &mut Fixture, repo: &Repo, mode: &str) {
     let executable = fixture.home.join("planner-stub");
     let script = r##"#!/bin/sh
 set -eu

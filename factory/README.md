@@ -82,6 +82,29 @@ the confirmation cannot reach standard output. It tries to send a warning
 and the summary to standard error. Check `status` before retrying, especially
 after `start`, which creates a new run each time.
 
+## Research an internal question
+
+With the enterprise profile, write only the approved search question to
+a private file. Run the following commands in a private environment.
+Omit `--jira DEMO-123` if the question has no associated issue. The key
+appears in the factory command line. You can include it in the file instead.
+
+```sh
+factory research --question "QUESTION-FILE" --jira DEMO-123
+factory findings RESEARCH-ID
+```
+
+This uses Rovo Dev and may consume credits. No checkout is needed.
+The runner creates a private temporary workspace for the question and a
+deny-by-default configuration for reading the question and searching
+Jira and Confluence. It requires a dated HTTPS source per claim.
+Check each citation yourself. The runner validates format and integrity,
+and cannot establish the truth or freshness of a claim.
+
+Research can end here. To share these findings with the enterprise
+planner, explicitly add `--research RESEARCH-ID` to `factory plan`.
+Other runs receive no research by default.
+
 ## Draft an enterprise plan
 
 Run `init` for the enterprise profile first. Use `plan` only for an

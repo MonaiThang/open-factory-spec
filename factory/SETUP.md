@@ -321,7 +321,7 @@ Do not run `plan`, `revise --agent`, `implement` or the repository
 | --- | --- | --- | --- |
 | Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | Plans, revises, implements and reviews | Primary implementer and backup reviewer. |
 | Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Plans, revises, implements and reviews | Primary reviewer and fallback when Codex could not start. |
-| Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | None yet | Search internal knowledge sources and summarise findings with links. |
+| Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | [Internal research](README.md#research-an-internal-question) | Search Jira and Confluence with dated citations. |
 | Enterprise | [Grok Build](https://docs.x.ai/build/overview) `grok` | None yet | Handle only approved triggers and specialist skills from the private list. |
 | Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | None yet | Plan, implement and review personal experiments using free models only. |
 
@@ -403,6 +403,15 @@ configuration output private.
 | --- | --- | --- |
 | Rovo Dev | `acli rovodev --version` and `acli rovodev auth status` | If unauthorised, ask the owner to run `acli rovodev auth login`. |
 | Grok Build | `grok --version`, `grok whoami` and `grok inspect` | Read the sign-in message. `grok whoami` can exit successfully while signed out. Ask the owner to run `grok login` if needed. |
+
+For Rovo, verify `acli rovodev run --help` supports a configuration file
+and non-interactive instructions. Use `executables.acli` for a private
+absolute override. Check the [tool permissions](https://support.atlassian.com/rovo/docs/manage-rovo-dev-cli-settings/)
+on the installed version. The runner expects `open_files`, Jira and
+Confluence read tools and a raw JSON answer. Versions that emit additional
+console output may fail validation. Leave research unavailable if these
+capabilities cannot be confirmed. Never enable unrestricted tool execution
+or run `research` during setup.
 
 On macOS, `grok-build` can launch Cursor. The official Grok installer
 can also replace an existing `agent` command. If that name is taken, use
