@@ -381,10 +381,14 @@ calls. Never switch to an enterprise tool or allow a paid fallback.
 
 ## Check compatibility with Warp
 
-This directory is the [v0.1 factory root](../SPEC.md). The local runner
-must understand the `local-cli` harness and `x-local` extension. The empty
-`model` delegates selection to that runner. An unresolved profile must
-stop the run. Warp's schemas leave the extension contents to the consumer.
+This directory is the factory root. [factory.yaml](factory.yaml) declares
+[Open Factory Spec v0.2.0](../SPEC.md). The blueprint and workers are
+defined locally and use no hooks.
+
+The local runner must understand the `local-cli` harness and `x-local`
+extension. The empty `model` delegates selection to that runner. An
+unresolved profile must stop the run. Warp's schemas leave the extension
+contents to the consumer.
 
 From the repository root, run all tests with Cargo.
 
@@ -405,6 +409,8 @@ For formatting and lint checks, run `cargo fmt --check` and
 To sync a clean personal branch with Warp, confirm the remotes in
 [setup](SETUP.md#verify-the-warp-remote). Run the checks before and after
 the rebase. Stop on conflicts and review any upstream schema changes.
+If Warp requires a new schema version, update `schemaVersion` and this
+guide together after checking compatibility.
 
 ```sh
 git switch feature/monai-personal-factory
