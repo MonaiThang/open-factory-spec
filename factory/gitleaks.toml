@@ -1,0 +1,46 @@
+title = "Public factory privacy checks"
+minVersion = "v8.25.0"
+
+[extend]
+useDefault = true
+
+# Keep public product documentation usable. Identify work accounts, tenant
+# URLs and billing values without putting private names or IDs in these rules.
+[[rules]]
+id = "work-account-or-tenant"
+description = "Work email, private tenant or cloud identifier"
+regex = '''(?i)(?:@(?:[a-z0-9-]+\.)*atlassian\.com\b|(?:[a-z0-9-]+\.)+atlassian\.(?:net|cloud|com)\b|ari:cloud:[a-z0-9-]+:[a-f0-9-]{32,}|(?:rovoBillingCloudId|BILLING_CLOUD_ID)["']?\s*[:=]\s*["']?[a-f0-9-]{32,})'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['''(?i)^(?:support|developer|www)\.atlassian\.com$''']
+
+[[rules]]
+id = "repository-reference"
+description = "Check whether a Bitbucket repository is public"
+regex = '''(?i)\bbitbucket\.org[:/]+[a-z0-9_.-]+/[a-z0-9_.-]+'''
+[[rules.allowlists]]
+regexTarget = "match"
+regexes = ['''^bitbucket\.org[:/](?:acme|other)/(?:demo(?:\.git)?|\.git)$''']
+
+[[rules]]
+id = "issue-reference"
+description = "Check whether a ticket identifier is public"
+regex = '''\b[A-Z][A-Z0-9_]{1,15}-[0-9]{1,10}\b'''
+[[rules.allowlists]]
+regexes = ['''^(?:DEMO-123|KEY-123|UTF-(?:8|16|32)|SHA-(?:1|256|384|512)|ISO-8859)$''']
+
+[[rules]]
+id = "personal-home-path"
+description = "Local home directory in a path"
+# Gitleaks exempts absolute Unix paths by default. Check the account name.
+regex = '''(?i)(?:/Users/|/home/|[a-z]:[\\/]+Users[\\/]+)([a-z0-9_.-]+)[\\/]+'''
+secretGroup = 1
+[[rules.allowlists]]
+regexes = ['''(?i)^(?:example|synthetic)$''']
+
+[[rules]]
+id = "private-factory-file"
+description = "Private settings, local state, credentials or build output"
+path = '''(?i)(?:^|/)(?:(?:settings|repositories)\.ya?ml|\.env(?:\..+)?|\.netrc|\.npmrc|credentials\.json|[^/]*\.(?:sqlite3?(?:-.*)?|db(?:-.*)?|pem|key|pfx|p12|bundle|pyc)|id_rsa|id_ed25519|\.aws/credentials|\.worktrees/.*|factory/runner/target/.*)$'''
+[[rules.allowlists]]
+paths = ['''(?:^|/)\.env\.(?:example|sample)$''']

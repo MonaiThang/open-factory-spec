@@ -1,0 +1,29 @@
+# Private factory settings, run state and local exports
+settings.yaml
+settings.yml
+repositories.yaml
+repositories.yml
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.bundle
+.worktrees/
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+.netrc
+.npmrc
+**/.aws/credentials
+credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519

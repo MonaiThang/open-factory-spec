@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Install a reviewed copy under each hook name. Never execute a different
+# branch's hook or read its scan policy just because the branch changed.
+set -euo pipefail
+dir=$(cd "$(dirname "$0")" && pwd -P)/public-safety
+scanner="$dir/gitleaks"
+flags=(--config "$dir/gitleaks.toml" --redact --no-banner --no-color
+       --ignore-gitleaks-allow --gitleaks-ignore-path "$dir" --log-level error)
+trap 'echo "Public repository check failed during $check. Review locally before sharing." >&2' ERR
+
+case "$(basename "$0")" in
+    pre-commit)
+        check="staged file and identity review"
+        # This also catches force-added build products and empty private files.
+        if git diff --cached --name-only --no-renames --diff-filter=A -z |
+            git check-ignore --no-index --stdin -z >/dev/null; then
+            echo "An ignored file is staged. Keep private files out of Git." >&2
+            exit 1
+        else
+            test "$?" -eq 1
+        fi
+        {
+            git var GIT_AUTHOR_IDENT
+            git var GIT_COMMITTER_IDENT
+            git diff --cached --name-only --diff-filter=ACMRT
+        } | "$scanner" stdin "${flags[@]}"
+        "$scanner" git --pre-commit --staged "${flags[@]}" .
+        ;;
+    commit-msg)
+        check="commit message review"
+        "$scanner" stdin "${flags[@]}" < "$1"
+        ;;
+    pre-push)
+        check="outgoing history review"
+        while read -r local_ref local_oid remote_ref remote_oid; do
+            [[ "$local_oid" =~ ^0+$ ]] && continue
+            # The history scan needs a commit, including for annotated tags.
+            git cat-file -e "$local_oid^{commit}"
+            # For new refs and unknown remote tips, check all reachable commits.
+            range="$local_oid"
+            if [[ ! "$remote_oid" =~ ^0+$ ]] && git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+                range="$remote_oid..$local_oid"
+            fi
+            {
+                printf '%s\n' "$remote_ref"
+                if [[ "$(git cat-file -t "$local_oid")" == tag ]]; then
+                    git cat-file tag "$local_oid"
+                fi
+                git log --no-color --no-show-signature --name-only --format='%an <%ae>%n%cn <%ce>%n%B' "$range" --
+            } | "$scanner" stdin "${flags[@]}"
+            "$scanner" git --log-opts="--full-history --diff-merges=separate $range" "${flags[@]}" . </dev/null
+        done
+        ;;
+    *)
+        echo "Install as pre-commit, commit-msg or pre-push. See factory/SETUP.md." >&2
+        exit 1
+        ;;
+esac
