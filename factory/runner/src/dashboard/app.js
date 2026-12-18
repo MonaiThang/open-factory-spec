@@ -4,6 +4,30 @@ const el = id => document.getElementById(id);
 const token = location.hash.slice(1) || history.state?.token;
 if (location.hash) history.replaceState({token}, "", "/");
 
+const themeButtons = el("theme").querySelectorAll("button");
+const themeKey = "open-factory.theme";
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  for (const button of themeButtons) {
+    button.setAttribute("aria-pressed", String(button.value === theme));
+  }
+}
+try {
+  if (localStorage.getItem(themeKey) === "light") setTheme("light");
+} catch {
+  // Storage can be blocked in a private browser.
+}
+for (const button of themeButtons) {
+  button.onclick = () => {
+    setTheme(button.value);
+    try {
+      localStorage.setItem(themeKey, button.value);
+    } catch {
+      // The current page still uses the selected theme.
+    }
+  };
+}
+
 const labels = {
   pending: "Needs review", approved: "Approved", revision_requested: "Changes requested",
   stopped: "Stopped", no_plan: "No plan saved", retired: "Retired", planning: "Planning",
