@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::issue::Issue;
 use crate::settings::Settings;
 use crate::store::{self, Decision, Plan, Store};
 use crate::{decide_plan, planning};
@@ -92,6 +93,7 @@ pub fn serve(settings: Settings) -> Result<()> {
                     }),
                 )
                 .route("/api", get(index))
+                .route("/api/issue", post(preview_issue))
                 .route("/api/plan", post(plan))
                 .route("/api/runs/{id}", get(detail))
                 .route("/api/runs/{id}/decision", post(decision))
@@ -230,13 +232,27 @@ fn dispatch(
 struct Assignment {
     repository: String,
     request: String,
+    issue: Option<String>,
     submission: String,
+}
+
+fn parse_issue(value: &str) -> Api<Issue> {
+    Issue::parse(value).ok_or(Problem(
+        StatusCode::BAD_REQUEST,
+        "Paste a direct HTTPS link to a Jira Cloud ticket or a GitHub issue.",
+    ))
+}
+
+// Preview the same canonical URL the planner receives. No tracker access.
+async fn preview_issue(Json(value): Json<String>) -> Api<Json<Issue>> {
+    parse_issue(&value).map(Json)
 }
 
 async fn plan(
     State(session): State<Session>,
     Json(input): Json<Assignment>,
 ) -> Api<(StatusCode, Json<Value>)> {
+    let issue = input.issue.as_deref().map(parse_issue).transpose()?;
     with_store(session, move |session, _| {
         let checkout = session
             .settings
@@ -254,6 +270,7 @@ async fn plan(
                 &dashboard.settings,
                 &checkout,
                 input.request.into_bytes(),
+                issue.as_ref(),
                 |id| {
                     dashboard.job.lock().expect("job tracker").id = Some(id.to_string());
                 },
@@ -270,6 +287,7 @@ fn review(store: &Store, id: &str) -> Api<(Plan, Value)> {
     let plan = store.latest(id).map_err(|_| STALE)?;
     let mut view = json!({
         "id": id.to_string(), "repository": plan.target.repository,
+        "issue": store.issue(id).map_err(|_| STORAGE)?,
         "checkout": plan.target.path, "base": plan.target.base,
         "revision": plan.revision, "workflow": plan.workflow, "state": plan.state,
         "canRevise": store.can_request_revision(&plan).map_err(|_| STORAGE)?,

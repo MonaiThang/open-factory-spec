@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::checkout::Target;
 use crate::failover::{self, Outcome};
+use crate::issue::Issue;
 use crate::settings::{Profile, Settings};
 use crate::store::{self, Plan, Revision, Store};
 use crate::worktree::{self, Prepared};
@@ -46,6 +47,7 @@ pub fn run(
         checkout,
         || store::read_document(request).context("Check the private request file."),
         research,
+        None,
         |_| {},
     )
 }
@@ -54,9 +56,10 @@ pub fn request_plan(
     settings: &Settings,
     checkout: &Path,
     bytes: Vec<u8>,
+    issue: Option<&Issue>,
     on_start: impl FnOnce(Uuid),
 ) -> Result<String> {
-    request_plan_with_research(settings, checkout, || Ok(bytes), None, on_start)
+    request_plan_with_research(settings, checkout, || Ok(bytes), None, issue, on_start)
 }
 
 fn request_plan_with_research(
@@ -64,6 +67,7 @@ fn request_plan_with_research(
     checkout: &Path,
     request: impl FnOnce() -> Result<Vec<u8>>,
     research: Option<Uuid>,
+    issue: Option<&Issue>,
     on_start: impl FnOnce(Uuid),
 ) -> Result<String> {
     let planner = Planner::new(settings)?;
@@ -79,8 +83,12 @@ fn request_plan_with_research(
         ));
         bytes = serde_json::to_vec(&(bytes, id.to_string(), findings))?;
     }
+    if let Some(issue) = issue {
+        issue.append_reference(&mut text);
+        bytes = serde_json::to_vec(&(bytes, &issue.url))?;
+    }
     let mut store = Store::open(settings, false)?;
-    let id = store.begin_planning(&target, &bytes)?;
+    let id = store.begin_planning(&target, &bytes, issue)?;
     on_start(id);
     worktree::for_planning(id, &target)
         .and_then(|tree| {

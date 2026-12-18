@@ -37,15 +37,25 @@
       <form id="assignment" hidden autocomplete="off">
         <h1>Assign a task</h1>
         <p class="intro">Describe one change. You’ll review the plan before any code is written.</p>
-        <div class="field">
-          <label for="repository">Repository</label>
-          <div class="picker">
-            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75"/><path d="m13 13 4 4"/></svg>
-            <input type="search" id="repository" role="combobox" aria-autocomplete="list"
-              aria-expanded="false" aria-controls="choices" required placeholder="Search registered repositories" spellcheck="false">
-            <div id="choices" role="listbox" aria-label="Registered repositories" hidden></div>
+        <div class="sources">
+          <div class="field">
+            <label for="repository">Repository</label>
+            <div class="picker">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75"/><path d="m13 13 4 4"/></svg>
+              <input type="search" id="repository" role="combobox" aria-autocomplete="list"
+                aria-expanded="false" aria-controls="choices" required placeholder="Search repositories" spellcheck="false">
+              <div id="choices" role="listbox" aria-label="Registered repositories" hidden></div>
+            </div>
+            <p id="registry" class="hint"></p>
           </div>
-          <p id="registry" class="hint"></p>
+          <div class="field">
+            <label for="issue">Jira ticket or GitHub issue <span>Optional</span></label>
+            <div class="picker">
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 8 5 10a4 4 0 0 0 5.6 5.6L13 13m0-1 2-2a4 4 0 0 0-5.6-5.6L7 7m0 6 6-6"/></svg>
+              <input id="issue" type="url" placeholder="Paste an issue URL" spellcheck="false" aria-describedby="issue-hint">
+            </div>
+            <p id="issue-hint" class="hint" aria-live="polite">Link only. Enter task details below.</p>
+          </div>
         </div>
         <div class="field">
           <label for="task">Task</label>
@@ -64,12 +74,13 @@
       </form>
       <section id="waiting" hidden>
         <h1 id="waiting-title">Preparing the plan</h1>
+        <p id="waiting-issue" hidden></p>
         <p class="intro" id="waiting-text"></p>
         <code id="waiting-id"></code>
       </section>
       <article id="review" hidden>
         <div class="title-row"><h1>Plan review</h1><span class="badge" id="status"></span></div>
-        <p id="summary"></p>
+        <div id="summary"><span id="target"></span><span id="linked-issue" hidden></span></div>
         <details open>
           <summary>Review details</summary>
           <dl>

@@ -137,7 +137,7 @@ fn validate(bytes: &[u8]) -> Result<String> {
     Ok(text)
 }
 
-fn jira_key(value: &str) -> bool {
+pub(crate) fn jira_key(value: &str) -> bool {
     let Some((project, number)) = value.split_once('-') else {
         return false;
     };

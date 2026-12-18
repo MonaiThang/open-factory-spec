@@ -130,6 +130,11 @@ impl Drop for Dashboard {
     }
 }
 
+fn jira_ticket(scheme: &str) -> String {
+    let site = uuid::Uuid::new_v4();
+    format!("{scheme}://{site}.atlassian.net/browse/DEMO-123")
+}
+
 #[test]
 fn dashboard_plans_and_reviews_a_registered_checkout() {
     let (mut fixture, repo) = registered_checkout();
@@ -146,9 +151,12 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     );
     let submission = initial["submission"].as_str().unwrap();
     uuid::Uuid::parse_str(submission).unwrap();
+    let ticket = jira_ticket("https");
     let plan_request = json!({
-        "repository": "github/acme/demo", "request": REQUEST, "submission": submission
+        "repository": "github/acme/demo", "request": REQUEST, "submission": submission,
+        "issue": format!("{ticket}?foo=abc")
     });
+    let issue = json!({"label": "DEMO-123", "url": ticket});
     assert_eq!(dashboard.post("/api/plan", plan_request.clone()).0, 202);
     let state = dashboard.settled();
     let runs = state["runs"].as_array().unwrap();
@@ -156,6 +164,10 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     let id = runs[0]["id"].as_str().unwrap();
     uuid::Uuid::parse_str(id).unwrap();
     assert_eq!(runs[0]["repository"], "github/acme/demo");
+    assert_eq!(runs[0]["issue"], issue);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains(issue["url"].as_str().unwrap()));
+    assert!(!prompt.contains("foo=abc"));
     assert_eq!(runs[0]["state"], "pending");
     assert!(runs[0]["revision"].is_number());
     assert!(!runs[0]["created"].is_null());
@@ -163,6 +175,7 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     let review = dashboard.get(&path);
     assert_eq!(review["id"], id);
     assert_eq!(review["repository"], "github/acme/demo");
+    assert_eq!(review["issue"], issue);
     assert_eq!(review["text"], PLAN);
     assert_eq!(review["state"], "pending");
     for key in ["base", "checkout", "digest", "workflow", "version"] {
@@ -215,8 +228,15 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     assert!(text(&fixture.status(Some(id)).stdout).contains("approved"));
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains("Include accessibility"));
+    assert!(prompt.contains(issue["url"].as_str().unwrap()));
+    assert!(!prompt.contains("foo=abc"));
     assert_eq!(dashboard.post("/api/plan", plan_request).0, 409);
     assert_eq!(dashboard.settled()["runs"].as_array().unwrap().len(), 1);
+    let id = id.to_owned();
+    drop(dashboard);
+    let reopened = Dashboard::start(&fixture);
+    assert_eq!(reopened.get("/api")["runs"][0]["issue"], issue);
+    assert_eq!(reopened.get(&format!("/api/runs/{id}"))["issue"], issue);
 }
 
 #[test]
@@ -255,6 +275,16 @@ fn dashboard_rejects_unauthorised_and_invalid_requests() {
     ] {
         assert!((400..500).contains(&status), "unexpected status {status}");
     }
+    for issue in [
+        "not a URL",
+        &jira_ticket("http"),
+        "https://github.com/acme/demo/pull/62",
+        "https://github.com/acme/demo/issues/not-a-number",
+    ] {
+        let submission = initial["submission"].clone();
+        let invalid = json!({"repository": "github/acme/demo", "request": REQUEST, "submission": submission, "issue": issue});
+        assert_eq!(dashboard.post("/api/plan", invalid).0, 400, "{issue}");
+    }
     assert!(dashboard.get("/api")["runs"].as_array().unwrap().is_empty());
     assert!(!fixture.home.join("calls").exists());
 }
@@ -266,8 +296,10 @@ fn changed_source_blocks_approval_but_allows_stopping() {
     let dashboard = Dashboard::start(&fixture);
     let state = dashboard.assign();
     let id = state["runs"][0]["id"].as_str().unwrap();
+    assert_eq!(state["runs"][0].get("issue"), Some(&Value::Null));
     let path = format!("/api/runs/{id}");
     let review = dashboard.get(&path);
+    assert_eq!(review.get("issue"), Some(&Value::Null));
     fixture.commit(&repo.path, "source changed");
     let decision = format!("{path}/decision");
     let (status, _) = dashboard.post(
@@ -324,4 +356,54 @@ fn failed_planning_is_visible_after_restart_and_cannot_be_approved() {
         fs::read_to_string(fixture.home.join("calls")).unwrap(),
         "call\n"
     );
+}
+
+#[test]
+fn github_issue_link_is_canonical_and_persists() {
+    let (mut fixture, repo) = registered_checkout();
+    planner(&mut fixture, &repo, "success");
+    let dashboard = Dashboard::start(&fixture);
+    let submission = dashboard.get("/api")["submission"].clone();
+    let body = json!({
+        "repository": "github/acme/demo", "request": REQUEST, "submission": submission,
+        "issue": "https://github.com/acme/demo/issues/62#issuecomment-11"
+    });
+    assert_eq!(dashboard.post("/api/plan", body).0, 202);
+    let state = dashboard.settled();
+    let run = &state["runs"][0];
+    let id = run["id"].as_str().unwrap();
+    let expected =
+        json!({"label": "acme/demo#62", "url": "https://github.com/acme/demo/issues/62"});
+    assert_eq!(run["issue"], expected);
+    assert_eq!(dashboard.get(&format!("/api/runs/{id}"))["issue"], expected);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains(expected["url"].as_str().unwrap()));
+    assert!(!prompt.contains("issuecomment-11"));
+    let path = format!("/api/runs/{id}");
+    let review = dashboard.get(&path);
+    assert_eq!(dashboard.post(&format!("{path}/decision"), json!({
+        "version": review["version"], "decision": "revise", "feedback": "Expand the plan"
+    })).0, 200);
+    let requested = dashboard.get(&path);
+    let submission = dashboard.get("/api")["submission"].clone();
+    assert_eq!(
+        dashboard
+            .post(
+                &format!("{path}/revise"),
+                json!({
+                    "version": requested["version"], "submission": submission
+                })
+            )
+            .0,
+        202
+    );
+    dashboard.settled();
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains(expected["url"].as_str().unwrap()));
+    assert!(!prompt.contains("issuecomment-11"));
+    let id = id.to_owned();
+    drop(dashboard);
+    let reopened = Dashboard::start(&fixture);
+    assert_eq!(reopened.get("/api")["runs"][0]["issue"], expected);
+    assert_eq!(reopened.get(&format!("/api/runs/{id}"))["issue"], expected);
 }

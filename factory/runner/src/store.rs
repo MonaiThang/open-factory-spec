@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::checkout::Target;
 use crate::failover::Outcome;
+use crate::issue::Issue;
 use crate::private;
 use crate::settings::{Profile, Settings};
 use crate::worktree::{self, Prepared};
@@ -164,6 +165,7 @@ impl Plan {
 pub struct PlanRun {
     pub id: String,
     pub repository: String,
+    pub issue: Option<Issue>,
     pub revision: i64,
     pub state: String,
     pub created: String,
@@ -192,6 +194,23 @@ fn has_table(db: &Connection, table: &str) -> Result<bool> {
         |row| row.get(0),
     )
     .context("Cannot check the private database schema.")
+}
+
+fn linked_issue(db: &Connection, profile: Profile, id: Uuid) -> Result<Option<Issue>> {
+    if !has_table(db, "run_issues")? {
+        return Ok(None);
+    }
+    let link: Option<String> = db
+        .query_row(
+            "SELECT url FROM run_issues JOIN planning_attempts USING (run_id)
+         WHERE run_id=? AND profile=?",
+            params![id.to_string(), profile.name()],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("Cannot read the linked issue.")?;
+    link.map(|url| Issue::parse(&url).context("Invalid stored issue link."))
+        .transpose()
 }
 
 fn planning_profile(db: &Connection, id: Uuid) -> Result<Option<String>> {
@@ -232,6 +251,10 @@ impl Store {
         Ok(Self { db, profile })
     }
 
+    pub fn issue(&self, id: Uuid) -> Result<Option<Issue>> {
+        linked_issue(&self.db, self.profile, id)
+    }
+
     pub fn plan_runs(&self) -> Result<Vec<PlanRun>> {
         let (snapshot, _) = self.plan_snapshot()?;
         let attempts = if has_table(&snapshot, "planning_attempts")? {
@@ -255,6 +278,7 @@ impl Store {
             Ok(PlanRun {
                 id: row.get(0)?,
                 repository: row.get(1)?,
+                issue: None,
                 revision: row.get(2)?,
                 state: row.get(3)?,
                 created: row.get(4)?,
@@ -266,6 +290,8 @@ impl Store {
             let id = Uuid::parse_str(&run.id).context("Invalid stored run ID.")?;
             if retired(&snapshot, id)? {
                 run.state = "retired".into();
+            } else {
+                run.issue = linked_issue(&snapshot, self.profile, id)?;
             }
             runs.push(run);
         }
@@ -283,7 +309,12 @@ impl Store {
         )
     }
 
-    pub fn begin_planning(&mut self, target: &Target, request: &[u8]) -> Result<Uuid> {
+    pub fn begin_planning(
+        &mut self,
+        target: &Target,
+        request: &[u8],
+        issue: Option<&Issue>,
+    ) -> Result<Uuid> {
         let id = Uuid::new_v4();
         let tx = self
             .db
@@ -311,6 +342,14 @@ impl Store {
             ],
         )
         .context("Cannot record the planning attempt.")?;
+        if let Some(issue) = issue {
+            insert_one(
+                &tx,
+                "INSERT INTO run_issues (run_id, url) VALUES (?, ?)",
+                params![id.to_string(), issue.url],
+            )
+            .context("Cannot save the linked issue.")?;
+        }
         tx.commit().context("Cannot save the planning attempt.")?;
         Ok(id)
     }

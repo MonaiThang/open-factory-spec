@@ -158,11 +158,14 @@ fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
     };
     let validated =
         display_text(feedback.as_bytes()).context("Invalid saved revision feedback.")?;
-    let input = format!(
+    let mut input = format!(
         "--- Previous plan (revision {}) ---\n{previous}\n--- End of previous plan ---\n\n\
          --- Saved revision feedback ---\n{validated}\n--- End of revision feedback ---\n{excerpt}",
         plan.revision
     );
+    if let Some(issue) = super::linked_issue(db, profile, plan.id)? {
+        issue.append_reference(&mut input);
+    }
     let path = tree.path.to_str().context("Worktree path must be UTF-8.")?;
     // Bind the exact saved feedback as well as the normalised text sent to the planner.
     let binding = serde_json::to_vec(&(

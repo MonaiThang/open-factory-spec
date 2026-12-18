@@ -71,15 +71,63 @@ function setBadge(badge, state) {
   badge.textContent = labels[state] || state;
 }
 
+function showIssue(id, issue) {
+  const container = el(id);
+  container.replaceChildren();
+  container.hidden = !issue;
+  if (!issue) return;
+  const link = document.createElement("a");
+  link.className = "issue-link";
+  link.textContent = issue.label;
+  link.href = issue.url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  container.append(link);
+}
+
+const issueInput = el("issue");
+const issueHint = el("issue-hint");
+const issueHelp = issueHint.textContent;
+let previewTimer;
+function resetIssue() {
+  clearTimeout(previewTimer);
+  issueInput.removeAttribute("aria-invalid");
+  issueHint.classList.remove("invalid");
+  issueHint.textContent = issueHelp;
+}
+
+async function previewIssue() {
+  clearTimeout(previewTimer);
+  const value = issueInput.value.trim();
+  if (!value) return null;
+  try {
+    const issue = await api("/issue", value);
+    if (value !== issueInput.value.trim()) return;
+    resetIssue();
+    showIssue("issue-hint", issue);
+    return issue;
+  } catch (error) {
+    if (value !== issueInput.value.trim()) return;
+    issueInput.setAttribute("aria-invalid", "true");
+    issueHint.classList.add("invalid");
+    issueHint.textContent = error.message;
+  }
+}
+issueInput.oninput = () => {
+  resetIssue();
+  if (issueInput.value) previewTimer = setTimeout(previewIssue, 300);
+};
+
 function renderHistory() {
   el("runs").replaceChildren(...data.runs.map(run => {
     const button = document.createElement("button");
     button.className = "run";
     button.setAttribute("aria-current", String(selected === run.id));
     const title = document.createElement("strong");
-    title.textContent = run.repository.split("/").pop();
+    title.textContent = run.issue?.label || run.repository.split("/").pop();
     const subtitle = document.createElement("small");
-    subtitle.textContent = run.repository.split("/").slice(0, -1).join("/") + " · " + run.id.slice(0, 8);
+    const context = run.issue ? run.repository : run.repository.split("/").slice(0, -1).join("/");
+    subtitle.textContent = context + " · " + run.id.slice(0, 8);
     const badge = document.createElement("span");
     setBadge(badge, data.busy && run.id === data.active ? "planning" : run.state);
     const time = document.createElement("time");
@@ -94,7 +142,8 @@ function renderHistory() {
 function showReview(plan) {
   currentPlan = plan;
   show("review");
-  el("summary").textContent = plan.repository + (plan.workflow ? "" : " · Review only");
+  el("target").textContent = plan.repository + (plan.workflow ? "" : " · Review only");
+  showIssue("linked-issue", plan.issue);
   setBadge(el("status"), plan.state);
   for (const key of ["base", "digest", "checkout"]) el(key).textContent = plan[key];
   el("run").textContent = plan.id;
@@ -130,6 +179,7 @@ async function renderPage(version) {
   if (working || !run || ["retired", "no_plan"].includes(run.state)) {
     currentPlan = null;
     show("waiting");
+    showIssue("waiting-issue", run?.issue);
     el("waiting-title").textContent = working ? "Drafting your plan" : run?.state === "retired" ? "Retired run" : "No plan saved";
     el("waiting-text").textContent = working
       ? "The planner is working in a separate checkout. Your plan will open here when it’s ready."
@@ -170,8 +220,9 @@ async function refresh() {
     if (selected === "drafting" && !data.busy) selected = null;
     // Retain the draft on a failed launch without overwriting a new task.
     if (!data.busy && submittedTask) {
-      if (data.error && !repo.value && !el("task").value && !el("criteria").value) {
+      if (data.error && !repo.value && !issueInput.value && !el("task").value && !el("criteria").value) {
         for (const [key, value] of Object.entries(submittedTask)) el(key).value = value;
+        previewIssue();
       }
       submittedTask = null;
     }
@@ -225,8 +276,9 @@ async function submit(path, body, drafting = false) {
   try {
     await api(path, body);
     if (path === "/plan") {
-      submittedTask = {repository: repo.value, task: el("task").value, criteria: el("criteria").value};
+      submittedTask = {repository: repo.value, issue: body.issue || "", task: el("task").value, criteria: el("criteria").value};
       el("assignment").reset();
+      resetIssue();
     }
     if (drafting) selected = "drafting";
     currentPlan = null;
@@ -317,8 +369,12 @@ el("assignment").onsubmit = async event => {
     return el("task").focus();
   }
   const input = {request, repository: repo.value, submission: data.submission};
+  const issue = await previewIssue();
+  if (issue === undefined) return issueInput.focus();
+  if (issue) input.issue = issue.url;
+  const reference = issue ? " The planner receives " + issue.url + " as a reference only." : "";
   if (await confirmAction("Draft this plan?", "The planner can read " + input.repository +
-    " and your task. " + el("usage").textContent, "Draft plan")) {
+    " and your task." + reference + " " + el("usage").textContent, "Draft plan")) {
     await submit("/plan", input, true);
   }
 };

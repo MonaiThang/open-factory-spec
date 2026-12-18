@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS planning_attempts (
     started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- A ticket belongs to the whole run, including failed attempts and revisions.
+CREATE TABLE IF NOT EXISTS run_issues (
+    run_id TEXT NOT NULL PRIMARY KEY REFERENCES planning_attempts(run_id),
+    url TEXT NOT NULL
+);
+
 -- Preserve the primary attempt. At most one switch is allowed for this run,
 -- recorded before sending the request to the second planner.
 CREATE TABLE IF NOT EXISTS planning_fallbacks (

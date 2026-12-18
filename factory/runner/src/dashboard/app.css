@@ -52,6 +52,12 @@ button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: current
 .badge[data-state=revision_requested], .badge[data-state=planning] { color: #325eb1 }
 .intro { color: var(--muted); margin-top: 8px; margin-bottom: 32px }
 .field { margin-bottom: 24px }
+.sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 0 20px }
+.sources .field, .run small { min-width: 0; overflow-wrap: anywhere }
+.issue-link { color: var(--teal); font-weight: 550; text-underline-offset: 3px; overflow-wrap: anywhere }
+.issue-link::after { content: " ↗" }
+#issue-hint.invalid { color: var(--red) }
+#issue[aria-invalid=true] { border-color: var(--red) }
 label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 8px }
 label span { font-weight: 400; color: var(--muted); margin-left: 5px; font-size: 13px }
 input, textarea { padding: 12px 14px; width: 100%; display: block; box-shadow: 0 1px 2px #11271e08 }
@@ -59,7 +65,7 @@ textarea { resize: vertical; min-height: 100px }
 input::placeholder, textarea::placeholder { color: #6d7b75; opacity: 1 }
 .picker { position: relative }
 .picker svg { position: absolute; left: 14px; top: 15px; color: var(--muted) }
-input[type=search] { padding-left: 42px; appearance: none }
+.picker input { padding-left: 42px; appearance: none }
 #choices { position: absolute; top: calc(100% + 6px); width: 100%; max-height: 244px; overflow: auto; background: white; box-shadow: 0 10px 24px #142b2220; border: 1px solid var(--line); border-radius: 9px; padding: 5px; z-index: 1 }
 #choices > div { padding: 10px 12px; font-size: 14px; overflow-wrap: anywhere; border-radius: 5px }
 [role=option] { cursor: pointer }
@@ -69,7 +75,8 @@ input[type=search] { padding-left: 42px; appearance: none }
 .actions { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 28px; gap: 16px }
 .actions .hint { margin: 0; flex: 1 1 240px; max-width: 450px }
 .group { justify-content: flex-end }
-#summary { margin: 10px 0 20px; overflow-wrap: anywhere }
+#summary { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 20px; overflow-wrap: anywhere }
+#waiting-issue { margin-top: 10px }
 details { font-size: 13px; margin-bottom: 26px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px }
 summary { cursor: pointer; font-weight: 550 }
 dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 18px; margin-top: 12px; color: var(--muted) }

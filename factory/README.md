@@ -33,8 +33,9 @@ record plan decisions while the server runs. The server listens on
 `127.0.0.1` and generates a fresh link each time. Keep the terminal open.
 Restart the dashboard after changing settings or registered checkouts.
 
-1. Search for a registered repository. Describe one task and any acceptance
-   criteria. Omit credentials. The combined request must fit within 64 KiB.
+1. Search for a registered repository. Optionally paste a direct Jira ticket
+   or GitHub issue URL. Describe one task and any acceptance criteria.
+   Omit credentials. The combined request must fit within 64 KiB.
 2. Select **Draft plan** and check the repository and tools before confirming.
    This uses the same [enterprise](#draft-an-enterprise-plan) or
    [experiment](#run-a-personal-experiment) planner as the CLI. The agent
@@ -47,6 +48,22 @@ Restart the dashboard after changing settings or registered checkouts.
    For an approved workflow, continue with [prepare](#prepare-an-approved-workflow)
    and subsequent steps in the terminal. Change approval and delivery stay
    in the terminal.
+
+### Link a ticket to a task
+
+Paste a link such as `https://<site>.atlassian.net/browse/DEMO-123` or
+`https://github.com/example/widget-service/issues/123`. The dashboard
+shows the issue key or repository and issue number. It removes query
+parameters and fragments before saving the link. Select the entry in
+**Plan history** and open the link in **Plan review** to return to the ticket.
+
+The link stays with the run across revisions and restarts. The initial
+and revision planners receive the URL as a reference. The dashboard
+does not read or update the issue, so include the relevant details in
+**Task**. Keep work links out of personal experiments. The terminal
+delivery proposal still requires a Jira-style ticket ID.
+
+### Reopen the dashboard
 
 Closing a tab leaves planning running. Reopen the private link to check
 progress. Wait for planning to finish before pressing Ctrl+C to stop the
