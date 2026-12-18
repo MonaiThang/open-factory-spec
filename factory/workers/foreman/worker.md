@@ -13,6 +13,8 @@ configuration, credentials and run records outside source control.
 
 Accept plan decisions only from the human in the private local dashboard
 or at the terminal.
+Require separate human confirmation in the dashboard or an explicit
+terminal command to implement an approved plan.
 Accept all other decisions only from the human at the terminal.
 Bind each decision to the run, stage attempt and exact plan or reviewed result.
 A revision requires a new decision. A stopped run cannot dispatch more work.

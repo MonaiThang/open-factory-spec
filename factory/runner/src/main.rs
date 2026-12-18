@@ -43,7 +43,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the private local dashboard for assigning tasks and reviewing plans.
+    /// Assign tasks, review plans and start approved implementations in a local browser.
     Dashboard,
     /// Check the registered repositories and initialise private SQLite state.
     Init,

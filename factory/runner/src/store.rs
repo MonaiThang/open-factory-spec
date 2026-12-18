@@ -168,7 +168,38 @@ pub struct PlanRun {
     pub issue: Option<Issue>,
     pub revision: i64,
     pub state: String,
+    pub implementation: Option<Implementation>,
     pub created: String,
+}
+
+// The dashboard only needs the stage, never the private patch or tool output.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Implementation {
+    Simulated,
+    Started,
+    Staged,
+    Continued,
+    Stopped,
+}
+
+fn implementation(db: &Connection, id: Uuid, revision: i64) -> Result<Option<Implementation>> {
+    // A rehearsal applies to the whole run. A live attempt belongs to one
+    // revision, so an approved replacement can build on an earlier patch.
+    if simulation::exists(db, id)? {
+        return Ok(Some(Implementation::Simulated));
+    }
+    if !has_table(db, "live_changes")? {
+        return Ok(None);
+    }
+    Ok(
+        live::current_change(db, id, revision)?.map(|change| match change.stage {
+            live::Stage::Implementing => Implementation::Started,
+            live::Stage::Implemented => Implementation::Staged,
+            live::Stage::Stopped | live::Stage::StoppedRevision(_) => Implementation::Stopped,
+            _ => Implementation::Continued,
+        }),
+    )
 }
 
 pub struct Store {
@@ -255,6 +286,10 @@ impl Store {
         linked_issue(&self.db, self.profile, id)
     }
 
+    pub fn implementation(&self, plan: &Plan) -> Result<Option<Implementation>> {
+        implementation(&self.db, plan.id, plan.revision)
+    }
+
     pub fn plan_runs(&self) -> Result<Vec<PlanRun>> {
         let (snapshot, _) = self.plan_snapshot()?;
         let attempts = if has_table(&snapshot, "planning_attempts")? {
@@ -281,6 +316,7 @@ impl Store {
                 issue: None,
                 revision: row.get(2)?,
                 state: row.get(3)?,
+                implementation: None,
                 created: row.get(4)?,
             })
         })?;
@@ -292,6 +328,9 @@ impl Store {
                 run.state = "retired".into();
             } else {
                 run.issue = linked_issue(&snapshot, self.profile, id)?;
+                if run.state == "approved" {
+                    run.implementation = implementation(&snapshot, id, run.revision)?;
+                }
             }
             runs.push(run);
         }
@@ -952,8 +991,9 @@ impl Store {
                 if agent_revisions {
                     revision::append_status(&snapshot, self.profile, id, &mut summary)?;
                 }
-                if live {
-                    live::append_status(&snapshot, id, revision, &mut summary)?;
+                if live && let Some(change) = live::current_change(&snapshot, id, revision)? {
+                    summary.push_str("  ");
+                    summary.push_str(&change.summary());
                 }
                 Ok(summary)
             })

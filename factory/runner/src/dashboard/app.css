@@ -47,9 +47,10 @@ button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: current
 .run time { font-size: 12px; font-weight: 400; color: var(--muted) }
 .badge { font-size: 12px; font-weight: 550; color: var(--muted); width: fit-content }
 #status { border-radius: 16px; background: var(--soft); padding: 5px 11px }
-.badge[data-state=pending] { color: #94600c }
-.badge[data-state=approved] { color: var(--teal) }
-.badge[data-state=revision_requested], .badge[data-state=planning] { color: #325eb1 }
+.badge:is([data-state=pending], [data-state=started]) { color: #94600c }
+.badge:is([data-state=approved], [data-state=staged]) { color: var(--teal) }
+.badge:is([data-state=revision_requested], [data-state=planning], [data-state=implementing]) { color: #325eb1 }
+#status[data-state=staged] { background: var(--tint) }
 .intro { color: var(--muted); margin-top: 8px; margin-bottom: 32px }
 .field { margin-bottom: 24px }
 .sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 0 20px }

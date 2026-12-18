@@ -29,8 +29,9 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- dashboar
 
 Open the complete link printed in the terminal. Keep it private. Anyone
 on this machine with the link can read plans, request live drafts and
-record plan decisions while the server runs. The server listens on
-`127.0.0.1` and generates a fresh link each time. Keep the terminal open.
+record plan decisions and start live implementations while the server runs.
+The server listens on `127.0.0.1` and generates a fresh link each time.
+Keep the terminal open.
 Restart the dashboard after changing settings or registered checkouts.
 
 1. Search for a registered repository. Optionally paste a direct Jira ticket
@@ -44,10 +45,20 @@ Restart the dashboard after changing settings or registered checkouts.
    your decision for this revision and pauses. **Request changes** saves
    feedback. Select **Draft revision** separately for another agent call.
    **Stop run** closes the run.
-4. Reopen a plan from **Plan history**. The status refers to the plan.
-   For an approved workflow, continue with [prepare](#prepare-an-approved-workflow)
-   and subsequent steps in the terminal. Change approval and delivery stay
-   in the terminal.
+4. For an approved workflow, select **Implement plan**. Check the repository,
+   revision and base commit before confirming. The runner [prepares or
+   reuses the isolated checkout](#prepare-an-approved-workflow), then runs
+   the [coding agent](#implement-an-approved-change). Enterprise runs may
+   use credits. Cancelling leaves the approved plan paused.
+5. Reopen the run from **Plan history**. **Changes staged** means the
+   patch is ready for [verification in your terminal](#verify-the-staged-change).
+   Inspect the diff and proposed commands there. Verification, change
+   approval and delivery remain separate terminal steps.
+
+If an implementation started without a saved result, use `factory resume RUN-ID`
+and inspect the isolated checkout. An attempt that has started cannot be
+replayed. Simulations and plans created for review only cannot start a live
+implementation.
 
 ### Link a ticket to a task
 
@@ -65,8 +76,8 @@ delivery proposal still requires a Jira-style ticket ID.
 
 ### Reopen the dashboard
 
-Closing a tab leaves planning running. Reopen the private link to check
-progress. Wait for planning to finish before pressing Ctrl+C to stop the
+Closing a tab leaves the current job running. Reopen the private link to check
+progress. Wait for the job to finish before pressing Ctrl+C to stop the
 server. After an interruption, check `factory status` before resubmitting.
 An attempt with no saved plan may still be running. A failed revision may
 need a [manual replacement](#request-a-revised-plan).
@@ -330,8 +341,9 @@ ends the command. No agent runs.
 
 ## Prepare an approved workflow
 
-Approve a workflow plan through `review` or `resume`. From the factory
-repository root, run `prepare` with its run ID.
+The dashboard prepares the checkout when you confirm **Implement plan**.
+To do this separately in the terminal, approve the workflow plan, then
+run `prepare` with its run ID from the factory repository root.
 
 ```sh
 cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- prepare RUN-ID
@@ -386,8 +398,8 @@ worktree.
 ## Implement an approved change
 
 Use a trusted checkout in the selected profile and the verified tools from setup.
-After approving a workflow and running `prepare`, authorise one live
-implementation with the installed command.
+After approving a workflow, use **Implement plan** in the dashboard or
+run `prepare` and authorise one live implementation in the terminal.
 
 ```sh
 factory implement RUN-ID

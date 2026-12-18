@@ -172,6 +172,7 @@ fn each_change_requires_two_human_decisions() {
         &foreman(blueprint),
         &[
             "Accept plan decisions only from the human in the private local dashboard",
+            "Require separate human confirmation in the dashboard or an explicit terminal command to implement an approved plan",
             "Accept all other decisions only from the human at the terminal",
             "exact plan or reviewed result",
             "A revision requires a new decision",

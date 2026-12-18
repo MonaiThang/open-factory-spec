@@ -98,6 +98,13 @@ impl Dashboard {
         )
     }
 
+    fn implement(&self, id: &str, version: &Value, submission: &Value) -> (u16, String) {
+        self.post(
+            &format!("/api/runs/{id}/implement"),
+            json!({"version": version, "submission": submission}),
+        )
+    }
+
     fn assign(&self) -> Value {
         let submission = self.get("/api")["submission"].clone();
         let body = json!({
@@ -121,6 +128,20 @@ impl Dashboard {
             std::thread::sleep(Duration::from_millis(25));
         }
     }
+}
+
+fn calls(fixture: &Fixture) -> String {
+    fs::read_to_string(fixture.home.join("calls")).unwrap_or_default()
+}
+
+fn approve(dashboard: &Dashboard, id: &str, pending: &Value) -> Value {
+    let path = format!("/api/runs/{id}");
+    let (status, body) = dashboard.post(
+        &format!("{path}/decision"),
+        json!({"version": pending["version"], "decision": "approve"}),
+    );
+    assert_eq!(status, 200, "{body}");
+    dashboard.get(&path)
 }
 
 impl Drop for Dashboard {
@@ -237,6 +258,156 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     let reopened = Dashboard::start(&fixture);
     assert_eq!(reopened.get("/api")["runs"][0]["issue"], issue);
     assert_eq!(reopened.get(&format!("/api/runs/{id}"))["issue"], issue);
+}
+
+#[test]
+fn browser_implementation_requires_approval_and_persists_its_staged_result() {
+    let (mut fixture, repo) = registered_checkout();
+    super::live::codex(&mut fixture, &repo, "success");
+    let id = fixture.start_workflow_with_plan(&repo, PLAN);
+    let head = fixture.git_output(&repo.path, &["rev-parse", "HEAD"]);
+    let dashboard = Dashboard::start(&fixture);
+    let path = format!("/api/runs/{id}");
+    let pending = dashboard.get(&path);
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["canImplement"], false);
+
+    let submission = dashboard.get("/api")["submission"].clone();
+    let (status, body) = dashboard.implement(&id, &pending["version"], &submission);
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = dashboard.implement(&id, &json!("stale-version"), &submission);
+    assert_eq!(status, 409, "{body}");
+    assert!(calls(&fixture).is_empty());
+
+    let approved = approve(&dashboard, &id, &pending);
+    assert_eq!(approved["state"], "approved");
+    assert_eq!(approved["canImplement"], true);
+    assert!(calls(&fixture).is_empty(), "approval started the agent");
+
+    let (status, body) = dashboard.implement(&id, &pending["version"], &submission);
+    assert_eq!(status, 409, "{body}");
+    assert!(calls(&fixture).is_empty());
+
+    let submission = dashboard.get("/api")["submission"].clone();
+    let (status, body) = dashboard.implement(&id, &approved["version"], &submission);
+    assert_eq!(status, 202, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap(), json!({}));
+    let state = dashboard.settled();
+    assert_eq!(calls(&fixture), "call\n");
+    let staged = dashboard.get(&path);
+    assert_eq!(staged["implementation"], "staged");
+    assert_eq!(staged["canImplement"], false);
+    assert_eq!(state["runs"][0]["implementation"], "staged");
+    for view in [&state, &staged] {
+        assert!(!view.to_string().contains("private implementation content"));
+    }
+
+    let tree = fixture.worktree(&repo, &id);
+    assert_eq!(
+        fs::read_to_string(tree.join("implementation.txt")).unwrap(),
+        "private implementation content\n"
+    );
+    assert_eq!(
+        fixture.git_output(&tree, &["diff", "--cached", "--name-status"]),
+        "A\timplementation.txt"
+    );
+    assert!(
+        fixture
+            .git_output(&tree, &["diff", "--name-only"])
+            .is_empty()
+    );
+    assert!(!repo.path.join("implementation.txt").exists());
+    assert_eq!(fixture.git_output(&repo.path, &["rev-parse", "HEAD"]), head);
+    assert!(
+        fixture
+            .git_output(&repo.path, &["status", "--porcelain"])
+            .is_empty()
+    );
+
+    let reused = dashboard.implement(&id, &approved["version"], &submission);
+    assert_eq!(reused.0, 409, "{}", reused.1);
+    let next_submission = dashboard.get("/api")["submission"].clone();
+    let repeated = dashboard.implement(&id, &staged["version"], &next_submission);
+    assert_eq!(repeated.0, 409, "{}", repeated.1);
+    assert_eq!(calls(&fixture), "call\n", "implementation was replayed");
+
+    drop(dashboard);
+    let reopened = Dashboard::start(&fixture);
+    let restored = reopened.get(&path);
+    assert_eq!(restored["implementation"], "staged");
+    assert_eq!(restored["canImplement"], false);
+    assert_eq!(calls(&fixture), "call\n", "restart replayed implementation");
+}
+
+#[test]
+fn dashboard_keeps_review_only_and_simulated_plans_out_of_live_implementation() {
+    let (mut fixture, repo) = registered_checkout();
+    super::live::codex(&mut fixture, &repo, "success");
+    let manual = fixture.start(&repo, PLAN);
+    let simulated = fixture.start_workflow_with_plan(&repo, PLAN);
+    let dashboard = Dashboard::start(&fixture);
+    let submission = dashboard.get("/api")["submission"].clone();
+    for id in [&manual, &simulated] {
+        let path = format!("/api/runs/{id}");
+        let approved = approve(&dashboard, id, &dashboard.get(&path));
+        if id == &simulated {
+            assert!(fixture.cli(["prepare", id]).status.success());
+            assert!(fixture.cli(["simulate", id]).status.success());
+        }
+        let latest = dashboard.get(&path);
+        assert_eq!(latest["canImplement"], false);
+        for view in [&approved, &latest] {
+            assert_eq!(
+                dashboard.implement(id, &view["version"], &submission).0,
+                409
+            );
+        }
+    }
+    assert!(calls(&fixture).is_empty());
+    assert!(!fixture.worktree(&repo, &manual).exists());
+}
+
+#[test]
+fn a_failed_browser_implementation_stays_started_and_cannot_be_replayed() {
+    let (mut fixture, repo) = registered_checkout();
+    super::live::codex(&mut fixture, &repo, "failed");
+    let id = fixture.start_workflow_with_plan(&repo, PLAN);
+    let dashboard = Dashboard::start(&fixture);
+    let path = format!("/api/runs/{id}");
+    let pending = dashboard.get(&path);
+    let approved = approve(&dashboard, &id, &pending);
+    assert!(calls(&fixture).is_empty());
+
+    let submission = dashboard.get("/api")["submission"].clone();
+    let (status, body) = dashboard.implement(&id, &approved["version"], &submission);
+    assert_eq!(status, 202, "{body}");
+    dashboard.settled();
+    assert_eq!(calls(&fixture), "call\n");
+    let started = dashboard.get(&path);
+    assert_eq!(started["implementation"], "started");
+    assert_eq!(started["canImplement"], false);
+    let tree = fixture.worktree(&repo, &id);
+    assert!(!tree.join("implementation.txt").exists());
+    assert!(
+        fixture
+            .git_output(&tree, &["status", "--porcelain"])
+            .is_empty()
+    );
+    assert!(!repo.path.join("implementation.txt").exists());
+    assert!(
+        fixture
+            .git_output(&repo.path, &["status", "--porcelain"])
+            .is_empty()
+    );
+
+    let submission = dashboard.get("/api")["submission"].clone();
+    let (status, body) = dashboard.implement(&id, &started["version"], &submission);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        calls(&fixture),
+        "call\n",
+        "failed implementation was replayed"
+    );
 }
 
 #[test]

@@ -108,9 +108,16 @@
           <p class="hint">Save your feedback first. You can request a new draft separately.</p>
           <div class="group"><button type="button" id="cancel">Cancel</button><button class="primary">Save feedback</button></div>
         </form>
+        <div id="implementation" class="actions" hidden>
+          <p class="hint">The agent will work in an isolated checkout. You can review the staged changes before running checks.</p>
+          <button id="implement" class="primary">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 4 10 6-10 6z"/></svg>
+            Implement plan
+          </button>
+        </div>
         <div id="handoff" hidden>
-          <h2>Continue in your terminal</h2>
-          <p class="hint">Check the current workflow before starting another step.</p>
+          <h2 id="next-step"></h2>
+          <p class="hint" id="next-hint"></p>
           <code id="command"></code>
         </div>
       </article>

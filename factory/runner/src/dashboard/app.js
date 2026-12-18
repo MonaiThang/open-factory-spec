@@ -6,7 +6,9 @@ if (location.hash) history.replaceState({token}, "", "/");
 
 const labels = {
   pending: "Needs review", approved: "Approved", revision_requested: "Changes requested",
-  stopped: "Stopped", no_plan: "No plan saved", retired: "Retired", planning: "Planning"
+  stopped: "Stopped", no_plan: "No plan saved", retired: "Retired", planning: "Planning",
+  implementing: "Implementing", staged: "Changes staged", started: "Check status",
+  simulated: "Simulation", continued: "In terminal"
 };
 let data, selected, currentPlan, timer, submittedTask;
 let sending = false;
@@ -129,7 +131,7 @@ function renderHistory() {
     const context = run.issue ? run.repository : run.repository.split("/").slice(0, -1).join("/");
     subtitle.textContent = context + " · " + run.id.slice(0, 8);
     const badge = document.createElement("span");
-    setBadge(badge, data.busy && run.id === data.active ? "planning" : run.state);
+    setBadge(badge, data.busy && run.id === data.active ? data.activity : run.implementation || run.state);
     const time = document.createElement("time");
     time.dateTime = run.created.replace(" ", "T") + "Z";
     time.textContent = new Date(time.dateTime).toLocaleDateString("en-AU", {day:"numeric", month:"short"});
@@ -144,7 +146,7 @@ function showReview(plan) {
   show("review");
   el("target").textContent = plan.repository + (plan.workflow ? "" : " · Review only");
   showIssue("linked-issue", plan.issue);
-  setBadge(el("status"), plan.state);
+  setBadge(el("status"), plan.implementation || plan.state);
   for (const key of ["base", "digest", "checkout"]) el(key).textContent = plan[key];
   el("run").textContent = plan.id;
   el("revision").textContent = "Revision " + plan.revision;
@@ -159,17 +161,27 @@ function showReview(plan) {
   el("feedback").value = "";
   el("approve").hidden = el("change").hidden = !pending;
   el("replacement").hidden = !changes || !plan.canRevise;
-  el("handoff").hidden = plan.state !== "approved" || !plan.workflow;
-  el("command").textContent = "factory resume " + plan.id;
+  el("implementation").hidden = !plan.canImplement;
+  el("handoff").hidden = plan.state !== "approved" || !plan.workflow || plan.canImplement;
+  const staged = plan.implementation === "staged";
+  el("next-step").textContent = staged ? "Verify in your terminal" : "Continue in your terminal";
+  el("next-hint").textContent = staged
+    ? "Inspect the diff and proposed commands before authorising any checks."
+    : "Check the current workflow before starting another step.";
+  el("command").textContent = (staged ? "factory verify " : "factory resume ") + plan.id;
   const outcome = {
-    approved: "Plan approved. Approval alone does not start implementation.",
+    approved: plan.canImplement ? "Plan approved. Implementation is paused until you confirm." : "Plan approved.",
+    staged: "Changes staged in the isolated checkout. Your original checkout is unchanged.",
+    started: "Implementation started without a saved result. Inspect the checkout before continuing.",
+    simulated: "This run is a simulation. Start a separate workflow for a live change.",
+    continued: "This change has progressed beyond implementation.",
     pending: "Approval covers only this revision. Implementation is a separate step.",
     stopped: "This run is closed. Its plan and decisions are saved locally.",
     revision_requested: plan.canRevise
       ? "Feedback saved. A new draft will need your approval."
       : "Check the run in your terminal. To supply a replacement, use factory revise " + plan.id + " --plan FILE."
   };
-  el("outcome").textContent = outcome[plan.state];
+  el("outcome").textContent = outcome[plan.implementation || plan.state];
 }
 
 async function renderPage(version) {
@@ -180,11 +192,20 @@ async function renderPage(version) {
     currentPlan = null;
     show("waiting");
     showIssue("waiting-issue", run?.issue);
-    el("waiting-title").textContent = working ? "Drafting your plan" : run?.state === "retired" ? "Retired run" : "No plan saved";
-    el("waiting-text").textContent = working
-      ? "The planner is working in a separate checkout. Your plan will open here when it’s ready."
-      : run?.state === "retired" ? "Start a new task to revisit this work."
-      : "Check that the planner has stopped and inspect its checkout before starting another attempt.";
+    const implementing = working && data.activity === "implementing";
+    if (implementing) {
+      el("waiting-title").textContent = "Implementing your plan";
+      el("waiting-text").textContent = "The runner is preparing an isolated checkout for " + run.repository +
+        ". The coding agent’s changes will be staged there for review.";
+    } else if (working) {
+      el("waiting-title").textContent = "Drafting your plan";
+      el("waiting-text").textContent = "The planner is working in a separate checkout. Your plan will open here when it’s ready.";
+    } else {
+      const retired = run?.state === "retired";
+      el("waiting-title").textContent = retired ? "Retired run" : "No plan saved";
+      el("waiting-text").textContent = retired ? "Start a new task to revisit this work."
+        : "Check that the planner has stopped and inspect its checkout before starting another attempt.";
+    }
     message("waiting-id", run && "factory status " + run.id);
     return;
   }
@@ -195,8 +216,8 @@ async function renderPage(version) {
 function updateButtons() {
   el("new").disabled = !data || sending;
   el("draft").disabled = sending || data?.busy || !data?.repositories.length;
-  el("replacement").disabled = sending || data?.busy;
-  for (const button of el("review").querySelectorAll("button:not(#replacement)")) button.disabled = sending;
+  for (const button of el("review").querySelectorAll("button")) button.disabled = sending;
+  el("implement").disabled = el("replacement").disabled = sending || data?.busy;
 }
 
 async function refresh() {
@@ -228,8 +249,9 @@ async function refresh() {
     }
     el("job").classList.toggle("failure", Boolean(data.error));
     const failure = data.error && (!data.active || selected === data.active) ? data.error : "";
+    const background = data.activity === "implementing" ? "Implementation is in progress." : "A plan is being drafted.";
     message("job", failure || (data.busy && (!selected || selected !== data.active) && selected !== "drafting"
-      ? "A plan is being drafted. You can start another request when it finishes." : ""));
+      ? background + " You can start another request when it finishes." : ""));
     renderHistory();
     await renderPage(version);
   } catch (error) {
@@ -388,6 +410,19 @@ async function decide(decision, feedback) {
   await submit("/runs/" + id + "/decision", {version, decision, feedback});
 }
 el("approve").onclick = () => decide("approve");
+el("implement").onclick = async () => {
+  const {version, id, revision, repository, base} = currentPlan;
+  const submission = data.submission;
+  const agent = data.profile === "enterprise"
+    ? "Codex runs first, with Claude Code as fallback. This may use credits."
+    : "OpenCode uses verified free models.";
+  if (await confirmAction("Implement revision " + revision + "?",
+    "Prepare an isolated checkout of " + repository + " at " + base.slice(0, 12) +
+    " and run the coding agent. " + agent + " The runner will stage the patch and pause before verification.",
+    "Implement plan")) {
+    await submit("/runs/" + id + "/implement", {version, submission});
+  }
+};
 el("stop").onclick = () => decide("stop");
 el("change").onclick = () => {
   el("decisions").hidden = true;

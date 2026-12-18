@@ -1,4 +1,4 @@
-//! A private browser session for planning. The runner still owns every transition.
+//! A private browser session for planning and implementing approved workflows.
 
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
@@ -10,14 +10,14 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::issue::Issue;
 use crate::settings::Settings;
 use crate::store::{self, Decision, Plan, Store};
-use crate::{decide_plan, planning};
+use crate::{decide_plan, live, planning, worktree};
 
 type Session = Arc<Dashboard>;
 
@@ -29,12 +29,19 @@ struct Dashboard {
     job: Mutex<Job>,
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Activity {
+    Planning,
+    Implementing,
+}
+
 // The request and plan never live in the job tracker. A submission is single
 // use across tabs, including if the connection drops before the 202 arrives.
 #[derive(Clone)]
 struct Job {
     submission: String,
-    busy: bool,
+    activity: Option<Activity>,
     id: Option<String>,
     error: Option<String>,
 }
@@ -43,7 +50,7 @@ impl Job {
     fn new() -> Self {
         Self {
             submission: Uuid::new_v4().to_string(),
-            busy: false,
+            activity: None,
             id: None,
             error: None,
         }
@@ -98,6 +105,7 @@ pub fn serve(settings: Settings) -> Result<()> {
                 .route("/api/runs/{id}", get(detail))
                 .route("/api/runs/{id}/decision", post(decision))
                 .route("/api/runs/{id}/revise", post(revise))
+                .route("/api/runs/{id}/implement", post(implement))
                 .layer(DefaultBodyLimit::max(256 * 1024))
                 .layer(middleware::from_fn_with_state(session.clone(), protect))
                 .with_state(session);
@@ -188,7 +196,8 @@ async fn index(State(session): State<Session>) -> Api<Json<Value>> {
             "profile": session.settings.profile.name(),
             "repositories": session.settings.repositories(),
             "runs": runs,
-            "busy": job.busy,
+            "busy": job.activity.is_some(),
+            "activity": job.activity,
             "submission": job.submission,
             "active": job.id,
             "error": job.error
@@ -200,19 +209,20 @@ async fn index(State(session): State<Session>) -> Api<Json<Value>> {
 fn dispatch(
     session: Session,
     submission: String,
+    activity: Activity,
     id: Option<Uuid>,
     work: impl FnOnce(&Dashboard) -> Result<String> + Send + 'static,
 ) -> Api<(StatusCode, Json<Value>)> {
     {
         let mut job = session.job.lock().map_err(|_| STORAGE)?;
-        if job.busy || job.submission != submission {
+        if job.activity.is_some() || job.submission != submission {
             return Err(Problem(
                 StatusCode::CONFLICT,
                 "A request was already submitted. Check the plan history.",
             ));
         }
         *job = Job {
-            busy: true,
+            activity: Some(activity),
             id: id.map(|i| i.to_string()),
             ..Job::new()
         };
@@ -220,7 +230,7 @@ fn dispatch(
     tokio::task::spawn_blocking(move || {
         let result = work(&session);
         let mut job = session.job.lock().expect("job tracker");
-        job.busy = false;
+        job.activity = None;
         // Only present the outer runner diagnostic, never underlying tool output.
         job.error = result.err().map(|error| error.to_string());
     });
@@ -265,17 +275,23 @@ async fn plan(
                 "Enter a task of up to 64 KiB without control or invisible characters.",
             )
         })?;
-        dispatch(session, input.submission, None, move |dashboard| {
-            planning::request_plan(
-                &dashboard.settings,
-                &checkout,
-                input.request.into_bytes(),
-                issue.as_ref(),
-                |id| {
-                    dashboard.job.lock().expect("job tracker").id = Some(id.to_string());
-                },
-            )
-        })
+        dispatch(
+            session,
+            input.submission,
+            Activity::Planning,
+            None,
+            move |dashboard| {
+                planning::request_plan(
+                    &dashboard.settings,
+                    &checkout,
+                    input.request.into_bytes(),
+                    issue.as_ref(),
+                    |id| {
+                        dashboard.job.lock().expect("job tracker").id = Some(id.to_string());
+                    },
+                )
+            },
+        )
     })
     .await
 }
@@ -285,12 +301,20 @@ async fn plan(
 fn review(store: &Store, id: &str) -> Api<(Plan, Value)> {
     let id = Uuid::parse_str(id).map_err(|_| STALE)?;
     let plan = store.latest(id).map_err(|_| STALE)?;
+    let approved = plan.workflow && plan.state == "approved";
+    let implementation = if approved {
+        store.implementation(&plan).map_err(|_| STORAGE)?
+    } else {
+        None
+    };
     let mut view = json!({
         "id": id.to_string(), "repository": plan.target.repository,
         "issue": store.issue(id).map_err(|_| STORAGE)?,
         "checkout": plan.target.path, "base": plan.target.base,
         "revision": plan.revision, "workflow": plan.workflow, "state": plan.state,
         "canRevise": store.can_request_revision(&plan).map_err(|_| STORAGE)?,
+        "canImplement": approved && implementation.is_none() && plan.verify_saved_approval().is_ok(),
+        "implementation": implementation,
         "text": plan.text().map_err(|_| STORAGE)?, "digest": plan.digest(),
         "feedback": plan.feedback, "decided": plan.decided_at, "stopped": plan.stopped_at
     });
@@ -352,7 +376,7 @@ async fn decision(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Revision {
+struct PlanAction {
     version: String,
     submission: String,
 }
@@ -360,16 +384,44 @@ struct Revision {
 async fn revise(
     State(session): State<Session>,
     Path(id): Path<String>,
-    Json(input): Json<Revision>,
+    Json(input): Json<PlanAction>,
 ) -> Api<(StatusCode, Json<Value>)> {
     with_store(session, move |session, mut store| {
         let (plan, view) = review(&store, &id)?;
         if view["version"] != input.version || view["canRevise"] != true {
             return Err(STALE);
         }
-        dispatch(session, input.submission, Some(plan.id), move |dashboard| {
-            planning::revise(&dashboard.settings, &mut store, &plan)
-        })
+        dispatch(
+            session,
+            input.submission,
+            Activity::Planning,
+            Some(plan.id),
+            move |dashboard| planning::revise(&dashboard.settings, &mut store, &plan),
+        )
+    })
+    .await
+}
+
+async fn implement(
+    State(session): State<Session>,
+    Path(id): Path<String>,
+    Json(input): Json<PlanAction>,
+) -> Api<(StatusCode, Json<Value>)> {
+    with_store(session, move |session, mut store| {
+        let (plan, view) = review(&store, &id)?;
+        if view["version"] != input.version || view["canImplement"] != true {
+            return Err(STALE);
+        }
+        dispatch(
+            session,
+            input.submission,
+            Activity::Implementing,
+            Some(plan.id),
+            move |dashboard| {
+                worktree::prepare(&dashboard.settings, &mut store, &plan)?;
+                live::implement(&dashboard.settings, &mut store, &plan)
+            },
+        )
     })
     .await
 }

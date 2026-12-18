@@ -310,25 +310,16 @@ impl Store {
     }
 }
 
-pub(super) fn append_status(
-    db: &Connection,
-    id: Uuid,
-    revision: i64,
-    line: &mut String,
-) -> Result<()> {
+// A status read only describes the saved attempt. The runner verifies the
+// approval, linked checkout and full history again before any live change.
+pub(super) fn current_change(db: &Connection, id: Uuid, revision: i64) -> Result<Option<Change>> {
     use rusqlite::OptionalExtension;
-    if let Some(body) = db
-        .query_row(
-            "SELECT body FROM live_changes WHERE run_id=? AND revision=?",
-            params![id.to_string(), revision],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        let change: Change =
-            serde_json::from_str(&body).context("Invalid saved implementation.")?;
-        line.push_str("  ");
-        line.push_str(&change.summary());
-    }
-    Ok(())
+    db.query_row(
+        "SELECT body FROM live_changes WHERE run_id=? AND revision=?",
+        params![id.to_string(), revision],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|body| serde_json::from_str(&body).context("Invalid saved implementation."))
+    .transpose()
 }
