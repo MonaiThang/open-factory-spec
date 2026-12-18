@@ -36,7 +36,11 @@ const labels = {
 };
 let data, selected, currentPlan, timer, submittedTask;
 let sending = false;
+let sessionEnded = false;
 let generation = 0;
+// The server's version covers the run ID, revision and decision state.
+const feedbackDrafts = new Map();
+const feedbackInput = el("feedback");
 
 function message(id, text) {
   el(id).hidden = !text;
@@ -48,14 +52,31 @@ function connection(online) {
   el("connection").textContent = online ? "Local" : "Disconnected";
 }
 
-function disconnect() {
+function historyHint(text) {
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.textContent = text;
+  el("runs").replaceChildren(hint);
+}
+
+function disconnect(status, reason) {
+  sessionEnded = true;
+  ++generation;
+  ++issueGeneration;
   connection(false);
   clearTimeout(timer);
   data = null;
   currentPlan = null;
+  if (status !== 412) feedbackDrafts.clear();
+  feedbackInput.value = "";
+  if (el("confirm").open) el("confirm").close("cancel");
   show(null);
-  el("runs").replaceChildren();
+  historyHint("History unavailable");
+  el("refresh").disabled = true;
+  message("error", reason);
+  message("refresh-error", "");
   message("job", "");
+  updateButtons();
 }
 
 async function api(path, payload) {
@@ -72,25 +93,85 @@ async function api(path, payload) {
     response = await fetch("/api" + path, options);
   } catch {
     connection(false);
-    throw new Error("Lost connection. Reopen the private dashboard link and check the plan history before retrying.");
+    throw new Error("Lost connection. Refresh plan history before retrying. Copy any unsaved notes before reopening the dashboard.");
   }
-  if (response.status === 401) {
-    disconnect();
-    throw new Error("Open the complete private link printed by factory dashboard.");
+  if (response.status === 401 || response.status === 412) {
+    const reason = response.status === 412
+      ? "Factory settings changed. Restart the dashboard."
+      : "Open the complete private link printed by factory dashboard.";
+    disconnect(response.status, reason);
+    throw new Error(reason);
   }
-  if (response.status === 412) disconnect();
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
     const error = new Error(details.error || "Could not complete the request. Refresh the plan history before retrying.");
     error.status = response.status;
     throw error;
   }
-  connection(true);
+  if (!sessionEnded) connection(true);
   return response.json();
 }
 
 function show(page) {
   for (const id of ["assignment", "review", "waiting"]) el(id).hidden = id !== page;
+  showRecovery(page === "review" || page === "waiting" ? selected : null);
+}
+
+function showRecovery(id, all = sessionEnded) {
+  const recovery = el("recovery");
+  const drafts = [...feedbackDrafts].filter(([version, draft]) =>
+    (all || draft.id === id) && version !== currentPlan?.version && draft.text.trim());
+  recovery.hidden = !drafts.length;
+  // Keep the original textareas and their selections during progress updates.
+  if (recovery.dataset.all === String(all) && recovery.children.length === drafts.length &&
+      drafts.every(([version], i) => recovery.children[i].dataset.version === version)) return;
+  recovery.dataset.all = String(all);
+  const cards = [];
+  for (const [version, draft] of drafts) {
+    const card = document.createElement("section");
+    card.dataset.version = version;
+    const title = document.createElement("h2");
+    title.textContent = "Unsaved feedback for revision " + draft.revision;
+    if (all) title.textContent += " · " + draft.label + " · " + draft.id.slice(0, 8);
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    const guidance = (all ? "" : "The plan changed. ") +
+      "These notes are only in this tab. Copy them before reloading or closing it.";
+    hint.textContent = guidance;
+    const notes = document.createElement("textarea");
+    notes.setAttribute("aria-label", title.textContent);
+    notes.readOnly = true;
+    notes.rows = 2;
+    notes.value = draft.text;
+    const actions = document.createElement("div");
+    actions.className = "group";
+    const discard = document.createElement("button");
+    discard.type = "button";
+    discard.textContent = "Discard";
+    discard.onclick = () => {
+      feedbackDrafts.delete(version);
+      showRecovery(id, all);
+    };
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy notes";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(draft.text);
+        copy.textContent = "Copied";
+        hint.textContent = guidance;
+      } catch {
+        copy.textContent = "Copy notes";
+        notes.focus();
+        notes.select();
+        hint.textContent = "Text selected. Use your browser’s Copy command.";
+      }
+    };
+    actions.append(discard, copy);
+    card.append(title, hint, notes, actions);
+    cards.push(card);
+  }
+  recovery.replaceChildren(...cards);
 }
 
 function setBadge(badge, state) {
@@ -181,6 +262,7 @@ issueInput.oninput = () => clearIssue();
 el("fetch-issue").onclick = previewIssue;
 
 function renderHistory() {
+  if (!data.runs.length) return historyHint("No plans yet");
   el("runs").replaceChildren(...data.runs.map(run => {
     const button = document.createElement("button");
     button.className = "run";
@@ -201,6 +283,32 @@ function renderHistory() {
   }));
 }
 
+// Mirror decision() and store::display_text. Rust and JavaScript trim different whitespace.
+function normaliseFeedback(text) {
+  return text.replace(/^\p{White_Space}+/u, "").replace(/(\P{White_Space})\p{White_Space}+$/u, "$1")
+    .replace(/^\uFEFF/, "").replaceAll("\r\n", "\n");
+}
+
+function reconcileFeedback(plan) {
+  const pending = feedbackDrafts.get(plan.version);
+  if (pending?.checkStatus) {
+    // The same pending decision is still available. A retry is now an explicit choice.
+    pending.checkStatus = false;
+    if (pending.error) pending.error = "This revision still needs review. You can save your feedback again.";
+    if (currentPlan?.version === plan.version) message("feedback-error", pending.error);
+  }
+  if (plan.feedback && (plan.state === "revision_requested" || plan.state === "stopped")) {
+    for (const [version, draft] of feedbackDrafts) {
+      if (draft.id === plan.id && draft.revision === plan.revision && draft.digest === plan.digest &&
+          draft.submitted === plan.feedback) {
+        // The editor can change while a lost reply is being checked.
+        if (normaliseFeedback(draft.text) === plan.feedback) feedbackDrafts.delete(version);
+        if (draft.checkStatus && draft.conflict === el("error").textContent) message("error", "");
+      }
+    }
+  }
+}
+
 function showReview(plan) {
   currentPlan = plan;
   show("review");
@@ -216,9 +324,12 @@ function showReview(plan) {
   el("notes").textContent = plan.feedback;
   const pending = plan.state === "pending";
   const changes = plan.state === "revision_requested";
-  el("decisions").hidden = !changes && !pending;
-  el("revision-form").hidden = true;
-  el("feedback").value = "";
+  const draft = feedbackDrafts.get(plan.version);
+  const editing = pending && Boolean(draft);
+  el("decisions").hidden = editing || (!changes && !pending);
+  el("revision-form").hidden = !editing;
+  feedbackInput.value = editing ? draft.text : "";
+  message("feedback-error", editing ? draft.error : "");
   el("approve").hidden = el("change").hidden = !pending;
   el("replacement").hidden = !changes || !plan.canRevise;
   el("implementation").hidden = !plan.canImplement;
@@ -270,22 +381,52 @@ async function renderPage(version) {
     return;
   }
   const plan = await api("/runs/" + selected);
-  if (version === generation && plan.version !== currentPlan?.version) showReview(plan);
+  if (version !== generation) return;
+  reconcileFeedback(plan);
+  if (plan.version !== currentPlan?.version) showReview(plan);
+}
+
+function hasRepository() {
+  return data?.repositories.includes(repo.value);
 }
 
 function updateButtons() {
   el("new").disabled = !data || sending;
   issueInput.disabled = repo.disabled = sending;
-  el("draft").disabled = sending || confirmingDraft || fetchingIssue || !fetchedIssue || data?.busy || !data?.repositories.length;
+  const registered = hasRepository();
+  const count = data?.repositories.length;
+  if (!count) {
+    el("registry").textContent = "Register a checkout and run factory init before assigning a task.";
+  } else if (fetchedIssue && !registered) {
+    el("registry").textContent = "Select a registered repository to draft a plan.";
+  } else {
+    el("registry").textContent = count + (count === 1 ? " registered repository" : " registered repositories");
+  }
+  el("draft").disabled = sending || confirmingDraft || fetchingIssue || !fetchedIssue || data?.busy || !registered;
   el("fetch-issue").disabled = sending || fetchingIssue;
   for (const button of el("review").querySelectorAll("button")) button.disabled = sending;
+  feedbackInput.disabled = sending;
+  const checking = feedbackDrafts.get(currentPlan?.version)?.checkStatus;
+  feedbackInput.required = !checking;
+  el("save-feedback").textContent = checking ? "Check save status" : "Save feedback";
+  el("save-feedback").disabled = sending || (!checking && !feedbackInput.value.trim());
   el("implement").disabled = el("replacement").disabled = sending || data?.busy;
+}
+
+function schedulePoll() {
+  if (data?.busy) timer = setTimeout(refresh, 1500);
+}
+
+// Only an explicit refresh or navigation acknowledges a previous action error.
+function refreshHistory() {
+  if (sessionEnded) return;
+  message("error", "");
+  return refresh();
 }
 
 async function refresh() {
   const version = ++generation;
   clearTimeout(timer);
-  message("error", "");
   try {
     const snapshot = await api("");
     if (version !== generation) return;
@@ -294,10 +435,6 @@ async function refresh() {
     el("usage").textContent = data.profile === "enterprise"
       ? "Codex plans first, with Claude Code as fallback. Planning may use credits."
       : "OpenCode uses verified free models. Use personal repositories and non-work data only.";
-    const count = data.repositories.length;
-    el("registry").textContent = count
-      ? count + (count === 1 ? " registered repository" : " registered repositories")
-      : "Register a checkout and run factory init before assigning a task.";
     if (selected === undefined) selected = data.busy ? "drafting" : null;
     if (selected === "drafting" && data.active) selected = data.active;
     if (selected === "drafting" && !data.busy) selected = null;
@@ -317,13 +454,16 @@ async function refresh() {
       ? background + " You can start another request when it finishes." : ""));
     renderHistory();
     await renderPage(version);
+    if (version === generation) message("refresh-error", "");
   } catch (error) {
     if (version !== generation) return;
-    message("error", error.message);
+    if (!data) historyHint("History unavailable");
+    if (!currentPlan) showRecovery(null, true);
+    message("refresh-error", error.message === el("error").textContent ? "" : error.message);
   } finally {
     if (version === generation) {
       updateButtons();
-      if (data?.busy) timer = setTimeout(refresh, 1500);
+      schedulePoll();
     }
   }
 }
@@ -334,7 +474,7 @@ function select(id) {
   currentPlan = null;
   show(null);
   window.scrollTo(0, 0);
-  refresh();
+  refreshHistory();
 }
 
 function confirmAction(question, explanation, label) {
@@ -353,13 +493,23 @@ function confirmAction(question, explanation, label) {
 }
 
 async function submit(path, body, drafting = false) {
-  if (sending) return;
+  if (sending || sessionEnded) return;
   sending = true;
-  ++generation;
+  const version = ++generation;
+  const draft = body.decision === "revise" && feedbackDrafts.get(body.version);
+  if (draft) {
+    draft.submitted = normaliseFeedback(body.feedback);
+    draft.conflict = null;
+    draft.error = "";
+    message("feedback-error", "");
+  }
   clearTimeout(timer);
+  message("error", "");
   updateButtons();
   try {
     await api(path, body);
+    if (body.decision === "revise") feedbackDrafts.delete(body.version);
+    if (sessionEnded) return show(null);
     if (path === "/plan") {
       submittedTask = {repository: repo.value, issue: issueInput.value, ticket: fetchedIssue};
       el("assignment").reset();
@@ -371,6 +521,29 @@ async function submit(path, body, drafting = false) {
     window.scrollTo(0, 0);
     await refresh();
   } catch (error) {
+    if (sessionEnded) return;
+    if (draft && (!error.status || error.status === 409)) {
+      // A lost reply or a conflict after a browser retry can hide a committed decision.
+      draft.checkStatus = true;
+      if (error.status === 409) {
+        draft.conflict = error.message;
+      } else {
+        draft.error = "Could not confirm this save. Check its status before retrying.";
+        if (currentPlan?.version === body.version) message("feedback-error", draft.error);
+      }
+      await refresh();
+      if (sessionEnded || !error.status || !feedbackDrafts.has(body.version)) return;
+    } else {
+      if (draft) delete draft.submitted;
+      // A rejected action must not stop progress updates for a different run.
+      if (version === generation) schedulePoll();
+    }
+    if (draft && [400, 413].includes(error.status)) {
+      if (currentPlan?.version !== body.version || draft.text !== body.feedback) return;
+      draft.error = error.status === 413 ? "Shorten your feedback to 64 KiB or less." : error.message;
+      message("feedback-error", draft.error);
+      return;
+    }
     if (path === "/plan" && error.status === 409) clearIssue("The ticket may have changed. Refresh it before drafting again.");
     message("error", error.message);
     el("error").scrollIntoView({block: "nearest"});
@@ -392,6 +565,7 @@ function closeChoices() {
 function choose(item) {
   repo.value = item.textContent;
   closeChoices();
+  updateButtons();
 }
 function filterChoices() {
   closeChoices();
@@ -415,7 +589,11 @@ function filterChoices() {
   choices.hidden = false;
   repo.setAttribute("aria-expanded", "true");
 }
-repo.onfocus = repo.oninput = repo.onclick = filterChoices;
+repo.onfocus = repo.onclick = filterChoices;
+repo.oninput = () => {
+  filterChoices();
+  updateButtons();
+};
 repo.onblur = closeChoices;
 repo.onkeydown = event => {
   if (event.key === "Escape" && !choices.hidden) {
@@ -439,14 +617,11 @@ repo.onkeydown = event => {
   items[highlighted].scrollIntoView({block: "nearest"});
 };
 
-el("refresh").onclick = refresh;
+el("refresh").onclick = refreshHistory;
 el("new").onclick = () => select(null);
 el("assignment").onsubmit = async event => {
   event.preventDefault();
-  if (!data.repositories.includes(repo.value)) {
-    message("error", "Select a registered repository from the list.");
-    return repo.focus();
-  }
+  if (!hasRepository()) return repo.focus();
   if (!fetchedIssue || fetchingIssue || confirmingDraft || sending) {
     message("error", "Fetch the ticket before drafting a plan.");
     return issueInput.focus();
@@ -493,16 +668,34 @@ el("stop").onclick = () => decide("stop");
 el("change").onclick = () => {
   el("decisions").hidden = true;
   el("revision-form").hidden = false;
-  el("feedback").focus();
+  feedbackInput.focus();
+};
+feedbackInput.oninput = () => {
+  const {id, revision, version, digest, issue, repository} = currentPlan;
+  const draft = feedbackDrafts.get(version) || {id, revision, digest, label: issue?.label || repository};
+  draft.text = feedbackInput.value;
+  if (!draft.checkStatus) draft.error = "";
+  message("feedback-error", draft.error);
+  if (draft.text || draft.checkStatus) {
+    feedbackDrafts.set(version, draft);
+  } else {
+    feedbackDrafts.delete(version);
+  }
+  updateButtons();
 };
 el("cancel").onclick = () => {
+  feedbackDrafts.delete(currentPlan.version);
+  feedbackInput.value = "";
+  message("feedback-error", "");
   el("revision-form").hidden = true;
   el("decisions").hidden = false;
+  updateButtons();
   el("change").focus();
 };
 el("revision-form").onsubmit = event => {
   event.preventDefault();
-  decide("revise", el("feedback").value);
+  if (feedbackDrafts.get(currentPlan?.version)?.checkStatus) return refreshHistory();
+  if (feedbackInput.value.trim()) decide("revise", feedbackInput.value);
 };
 el("replacement").onclick = async () => {
   const {version, id, ticketVersion} = currentPlan;
@@ -514,4 +707,4 @@ el("replacement").onclick = async () => {
     await submit("/runs/" + id + "/revise", {version, submission}, true);
   }
 };
-refresh();
+refreshHistory();

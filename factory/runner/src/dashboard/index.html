@@ -44,7 +44,9 @@
     </aside>
     <main>
       <div id="error" role="alert" hidden></div>
+      <div id="refresh-error" role="alert" hidden></div>
       <div id="job" role="status" hidden></div>
+      <div id="recovery" hidden></div>
       <form id="assignment" hidden autocomplete="off">
         <h1>Assign a task</h1>
         <p class="intro">The ticket defines the task. You’ll review the plan before any code is written.</p>
@@ -53,7 +55,7 @@
           <div class="picker">
             <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75"/><path d="m13 13 4 4"/></svg>
             <input type="search" id="repository" role="combobox" aria-autocomplete="list"
-              aria-expanded="false" aria-controls="choices" required placeholder="Search repositories" spellcheck="false">
+              aria-expanded="false" aria-controls="choices" aria-describedby="registry" required placeholder="Search repositories" spellcheck="false">
             <div id="choices" role="listbox" aria-label="Registered repositories" hidden></div>
           </div>
           <p id="registry" class="hint"></p>
@@ -78,7 +80,7 @@
         </section>
         <div class="actions">
           <p id="usage" class="hint"></p>
-          <button id="draft" class="primary" type="submit">Draft plan
+          <button id="draft" class="primary" type="submit" disabled>Draft plan
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5"/></svg>
           </button>
         </div>
@@ -115,9 +117,10 @@
         </div>
         <form id="revision-form" hidden autocomplete="off">
           <label for="feedback">What needs to change?</label>
-          <textarea id="feedback" rows="4" required></textarea>
-          <p class="hint">Save your feedback first. You can request a new draft separately.</p>
-          <div class="group"><button type="button" id="cancel">Cancel</button><button class="primary">Save feedback</button></div>
+          <textarea id="feedback" rows="4" required aria-describedby="feedback-hint feedback-error"></textarea>
+          <p id="feedback-error" class="hint" role="alert" hidden></p>
+          <p id="feedback-hint" class="hint">Save feedback before reloading or closing this tab. You can request a new draft separately.</p>
+          <div class="group"><button type="button" id="cancel">Cancel</button><button id="save-feedback" class="primary" disabled>Save feedback</button></div>
         </form>
         <div id="implementation" class="actions" hidden>
           <p class="hint">The agent will work in an isolated checkout. You can review the staged changes before running checks.</p>

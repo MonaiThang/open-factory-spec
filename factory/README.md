@@ -34,6 +34,9 @@ record plan decisions and start live implementations while the server runs.
 The server listens on `127.0.0.1` and generates a fresh link each time.
 Keep the terminal open.
 Restart the dashboard after changing settings or registered checkouts.
+If the dashboard detects a settings change, it stops accepting actions
+and shows all unsaved feedback in that tab. Copy any notes you need
+before closing or reloading the tab.
 
 1. Select a registered repository and paste a [Jira or GitHub issue URL](#use-a-ticket-as-the-task).
    Select **Fetch ticket**. Check the title, description and acceptance
@@ -43,8 +46,18 @@ Restart the dashboard after changing settings or registered checkouts.
    [experiment](#run-a-personal-experiment) planner as the CLI. The agent
    can read the checkout. Enterprise planning may use credits.
 3. Read the saved plan, checkout and base commit. **Approve plan** records
-   your decision for this revision and pauses. **Request changes** saves
-   feedback. Select **Draft revision** separately for another agent call.
+   your decision for this revision and pauses. Select **Request changes**
+   to write feedback. You can switch plans without losing your draft for
+   that revision. **Cancel** discards it. If another tab changes the plan,
+   your unsaved notes appear separately. If history is unavailable when you
+   switch plans, you can still copy your drafts. Use **Copy notes** to recover
+   them or **Discard** to remove them. Save or copy drafts before reloading
+   or closing the tab.
+
+   If a save response is lost, the dashboard checks the saved feedback
+   without resubmitting it. If that check fails, select **Check save status**
+   once you reconnect. If the revision still needs review, select
+   **Save feedback** to retry. **Draft revision** starts another agent call.
    **Stop run** closes the run.
 4. For an approved workflow, select **Implement plan**. Check the repository,
    revision and base commit before confirming. The runner [prepares or
@@ -789,7 +802,7 @@ extension. The empty `model` delegates selection to that runner. An
 unresolved profile must stop the run. Warp's schemas leave the extension
 contents to the consumer.
 
-From the repository root, run all tests with Cargo.
+From the repository root, run the runner and definition tests with Cargo.
 
 ```sh
 cargo test --locked --manifest-path factory/runner/Cargo.toml
@@ -801,6 +814,13 @@ To run only the [definition tests](runner/tests/definition/), append
 approval paths and profile restrictions. The runner tests use temporary
 homes and local Git repositories. Neither suite needs private configuration
 or CLI sign-ins.
+
+For dashboard form changes, run the JavaScript tests with Node.js 20 or
+later. They use local sample responses and require no additional packages.
+
+```sh
+node --test factory/runner/tests/dashboard-forms.test.mjs
+```
 
 For formatting and lint checks, run `cargo fmt --check` and
 `cargo clippy --locked --all-targets -- -D warnings` from `factory/runner/`.

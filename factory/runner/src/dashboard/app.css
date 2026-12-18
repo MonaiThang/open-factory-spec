@@ -89,7 +89,7 @@ button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: current
 .history-heading h2 { color: var(--muted); font-size: 12px; letter-spacing: .07em; text-transform: uppercase }
 #refresh { min-height: 30px; width: 30px; padding: 0; color: var(--muted); background: transparent; border: none }
 #refresh:hover, .run:hover { background: var(--hover) }
-#runs:empty::before { content: "No plans yet"; color: var(--muted); font-size: 14px; display: block; padding: 6px }
+#runs .hint { font-size: 14px; margin: 0; padding: 6px }
 .run { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; padding: 13px 12px; text-align: left; gap: 5px; margin-bottom: 5px; background: transparent; border-color: transparent }
 .run[aria-current="true"] { background: var(--surface); border-color: var(--ticket-border); box-shadow: 0 1px 3px #10244210 }
 .run strong { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600 }
@@ -106,7 +106,7 @@ button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: current
 .field, .run small { min-width: 0; overflow-wrap: anywhere }
 .issue-link { color: var(--accent); font-weight: 550; text-underline-offset: 3px; overflow-wrap: anywhere }
 .issue-link::after { content: " ↗" }
-#issue-hint.invalid { color: var(--red) }
+#issue-hint.invalid, #feedback-error { color: var(--red) }
 .ticket-input { display: flex; gap: 8px; align-items: stretch }
 .ticket-input .picker { flex: 1; min-width: 0 }
 .ticket-input button { white-space: nowrap }
@@ -145,10 +145,14 @@ pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; line-height
 #outcome { color: var(--muted); font-size: 14px }
 #revision-form, #handoff { margin-top: 24px }
 #revision-form .group { margin-top: 15px }
+#recovery section { padding: 16px; margin-bottom: 20px; background: var(--ticket); border: 1px solid var(--ticket-border); border-radius: 12px; overflow-wrap: anywhere }
+#recovery textarea { margin-top: 12px; min-height: 76px }
+#recovery .group { margin-top: 10px }
+#recovery button { min-height: 36px; padding: 6px 12px }
 code { display: block; padding: 12px; border-radius: 8px; background: var(--soft); margin-top: 12px }
-#job, #error { padding: 12px 16px; border-radius: 9px; font-size: 14px; margin-bottom: 20px; overflow-wrap: anywhere }
+#job, #error, #refresh-error { padding: 12px 16px; border-radius: 9px; font-size: 14px; margin-bottom: 20px; overflow-wrap: anywhere }
 #job { background: var(--tint); color: var(--accent) }
-#error, #job.failure { background: var(--error); color: var(--red) }
+#error, #refresh-error, #job.failure { background: var(--error); color: var(--red) }
 dialog { max-width: min(440px, 92vw); padding: 26px; border: 1px solid var(--line); border-radius: 16px; color: inherit; background: var(--surface); box-shadow: 0 24px 80px #06132940 }
 dialog::backdrop { background: var(--backdrop) }
 dialog p { margin: 12px 0 24px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere }
