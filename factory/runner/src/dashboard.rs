@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::issue::Issue;
+use crate::issue::{Issue, Requirements};
 use crate::settings::Settings;
 use crate::store::{self, Decision, Plan, Store};
 use crate::{decide_plan, live, planning, worktree};
@@ -100,7 +100,7 @@ pub fn serve(settings: Settings) -> Result<()> {
                     }),
                 )
                 .route("/api", get(index))
-                .route("/api/issue", post(preview_issue))
+                .route("/api/issue", post(fetch_issue))
                 .route("/api/plan", post(plan))
                 .route("/api/runs/{id}", get(detail))
                 .route("/api/runs/{id}/decision", post(decision))
@@ -241,8 +241,8 @@ fn dispatch(
 #[serde(deny_unknown_fields)]
 struct Assignment {
     repository: String,
-    request: String,
-    issue: Option<String>,
+    issue: String,
+    version: String,
     submission: String,
 }
 
@@ -253,43 +253,61 @@ fn parse_issue(value: &str) -> Api<Issue> {
     ))
 }
 
-// Preview the same canonical URL the planner receives. No tracker access.
-async fn preview_issue(Json(value): Json<String>) -> Api<Json<Issue>> {
-    parse_issue(&value).map(Json)
+fn fetch(settings: &Settings, issue: &Issue) -> Api<Requirements> {
+    let message = if issue.url.starts_with("https://github.com/") {
+        "Cannot read this GitHub issue. Check the URL, access and gh sign-in."
+    } else if settings.profile == crate::settings::Profile::Experiment {
+        return Err(Problem(
+            StatusCode::BAD_REQUEST,
+            "Use a personal GitHub issue for an experiment.",
+        ));
+    } else {
+        "Cannot read this Jira ticket. Check the URL, access and twg sign-in."
+    };
+    issue
+        .fetch(settings)
+        .map_err(|_| Problem(StatusCode::BAD_GATEWAY, message))
+}
+
+async fn fetch_issue(
+    State(session): State<Session>,
+    Json(value): Json<String>,
+) -> Api<Json<Requirements>> {
+    let issue = parse_issue(&value)?;
+    with_store(session, move |session, _| {
+        fetch(&session.settings, &issue).map(Json)
+    })
+    .await
 }
 
 async fn plan(
     State(session): State<Session>,
     Json(input): Json<Assignment>,
 ) -> Api<(StatusCode, Json<Value>)> {
-    let issue = input.issue.as_deref().map(parse_issue).transpose()?;
+    let issue = parse_issue(&input.issue)?;
     with_store(session, move |session, _| {
         let checkout = session
             .settings
             .registered_path(&input.repository)
             .map_err(|_| Problem(StatusCode::BAD_REQUEST, "Select a registered repository."))?
             .to_owned();
-        store::display_text(input.request.as_bytes()).map_err(|_| {
-            Problem(
-                StatusCode::BAD_REQUEST,
-                "Enter a task of up to 64 KiB without control or invisible characters.",
-            )
-        })?;
+        // Trust the tracker, never a browser-supplied copy of its contents.
+        let requirements = fetch(&session.settings, &issue)?;
+        if requirements.version != input.version {
+            return Err(Problem(
+                StatusCode::CONFLICT,
+                "Ticket requirements changed. Refresh the ticket and review it before drafting.",
+            ));
+        }
         dispatch(
             session,
             input.submission,
             Activity::Planning,
             None,
             move |dashboard| {
-                planning::request_plan(
-                    &dashboard.settings,
-                    &checkout,
-                    input.request.into_bytes(),
-                    issue.as_ref(),
-                    |id| {
-                        dashboard.job.lock().expect("job tracker").id = Some(id.to_string());
-                    },
-                )
+                planning::request_plan(&dashboard.settings, &checkout, &requirements, |id| {
+                    dashboard.job.lock().expect("job tracker").id = Some(id.to_string());
+                })
             },
         )
     })
@@ -310,6 +328,7 @@ fn review(store: &Store, id: &str) -> Api<(Plan, Value)> {
     let mut view = json!({
         "id": id.to_string(), "repository": plan.target.repository,
         "issue": store.issue(id).map_err(|_| STORAGE)?,
+        "ticketVersion": store.ticket_version(&plan).map_err(|_| STORAGE)?,
         "checkout": plan.target.path, "base": plan.target.base,
         "revision": plan.revision, "workflow": plan.workflow, "state": plan.state,
         "canRevise": store.can_request_revision(&plan).map_err(|_| STORAGE)?,
@@ -364,7 +383,7 @@ async fn decision(
             decide_plan(&session.settings, &store, &plan, decision).map_err(|_| {
                 Problem(
                     StatusCode::CONFLICT,
-                    "Cannot record this decision. Check the plan, base commit and worktree, then reopen the plan.",
+                    "Cannot record this decision. Check the ticket, base commit and checkout. If the ticket changed, request a revised plan.",
                 )
             })?;
         } else {

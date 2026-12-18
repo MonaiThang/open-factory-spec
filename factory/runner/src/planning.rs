@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::checkout::Target;
 use crate::failover::{self, Outcome};
-use crate::issue::Issue;
+use crate::issue::Requirements;
 use crate::settings::{Profile, Settings};
 use crate::store::{self, Plan, Revision, Store};
 use crate::worktree::{self, Prepared};
@@ -42,37 +42,7 @@ pub fn run(
         settings.profile == Profile::Enterprise || research.is_none(),
         "Experiments cannot include internal research."
     );
-    request_plan_with_research(
-        settings,
-        checkout,
-        || store::read_document(request).context("Check the private request file."),
-        research,
-        None,
-        |_| {},
-    )
-}
-
-pub fn request_plan(
-    settings: &Settings,
-    checkout: &Path,
-    bytes: Vec<u8>,
-    issue: Option<&Issue>,
-    on_start: impl FnOnce(Uuid),
-) -> Result<String> {
-    request_plan_with_research(settings, checkout, || Ok(bytes), None, issue, on_start)
-}
-
-fn request_plan_with_research(
-    settings: &Settings,
-    checkout: &Path,
-    request: impl FnOnce() -> Result<Vec<u8>>,
-    research: Option<Uuid>,
-    issue: Option<&Issue>,
-    on_start: impl FnOnce(Uuid),
-) -> Result<String> {
-    let planner = Planner::new(settings)?;
-    let target = settings.target(checkout)?;
-    let mut bytes = request()?;
+    let mut bytes = store::read_document(request).context("Check the private request file.")?;
     let mut text = store::display_text(&bytes).context(
         "Supply a non-empty UTF-8 request of at most 64 KiB without control characters.",
     )?;
@@ -83,12 +53,38 @@ fn request_plan_with_research(
         ));
         bytes = serde_json::to_vec(&(bytes, id.to_string(), findings))?;
     }
-    if let Some(issue) = issue {
-        issue.append_reference(&mut text);
-        bytes = serde_json::to_vec(&(bytes, &issue.url))?;
-    }
+    start(settings, checkout, &bytes, &text, None, |_| {})
+}
+
+pub fn request_plan(
+    settings: &Settings,
+    checkout: &Path,
+    ticket: &Requirements,
+    on_start: impl FnOnce(Uuid),
+) -> Result<String> {
+    let text = ticket.prompt()?;
+    start(
+        settings,
+        checkout,
+        text.as_bytes(),
+        &text,
+        Some(ticket),
+        on_start,
+    )
+}
+
+fn start(
+    settings: &Settings,
+    checkout: &Path,
+    bytes: &[u8],
+    text: &str,
+    ticket: Option<&Requirements>,
+    on_start: impl FnOnce(Uuid),
+) -> Result<String> {
+    let planner = Planner::new(settings)?;
+    let target = settings.target(checkout)?;
     let mut store = Store::open(settings, false)?;
-    let id = store.begin_planning(&target, &bytes, issue)?;
+    let id = store.begin_planning(&target, bytes, ticket)?;
     on_start(id);
     worktree::for_planning(id, &target)
         .and_then(|tree| {
@@ -97,7 +93,7 @@ fn request_plan_with_research(
                 &target,
                 tree,
                 &format!("Owner's change request:\n{text}"),
-                Request::Initial(id, &bytes),
+                Request::Initial(id, bytes),
             )
         })
         .map_err(|error| {
@@ -113,8 +109,9 @@ pub fn revise(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Str
     );
     settings.verify_target(&plan.target)?;
     plan.text()?;
+    let ticket = Requirements::for_plan(settings, store, plan)?;
     let tree = worktree::for_revision(settings, store, plan)?;
-    let revision = store.begin_revision(plan, &tree)?;
+    let revision = store.begin_revision(plan, &tree, ticket.as_ref())?;
     planner.draft(
         store,
         &plan.target,

@@ -42,6 +42,14 @@ CREATE TABLE IF NOT EXISTS run_issues (
     url TEXT NOT NULL
 );
 
+-- No remote body is cached. Older link-only runs have no requirement digests.
+CREATE TABLE IF NOT EXISTS ticket_versions (
+    run_id TEXT NOT NULL REFERENCES run_issues(run_id),
+    revision INTEGER NOT NULL,
+    digest TEXT NOT NULL,
+    PRIMARY KEY (run_id, revision)
+);
+
 -- Preserve the primary attempt. At most one switch is allowed for this run,
 -- recorded before sending the request to the second planner.
 CREATE TABLE IF NOT EXISTS planning_fallbacks (

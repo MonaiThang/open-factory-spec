@@ -66,6 +66,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         before.current.is_none(),
         "An implementation already started. Check status and inspect the worktree."
     );
+    crate::issue::Requirements::verify(settings, store, plan)?;
     let prompt = format!(
         "{IMPLEMENTER}\nPinned base: {}\nApproved plan:\n{}\n\nCurrent staged diff:\n{}\n\
         Use read-only local inspection only. Do not write files, run project commands, access external services or delegate. \
@@ -137,6 +138,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
     unchanged(settings, store, plan, &tree, &active)?;
     let preview = patch::preview(&tree.path, &proposed)
         .context("Cannot stage the proposed change. Inspect the retained worktree.")?;
+    crate::issue::Requirements::verify(settings, store, plan)?;
     // The owner can stop the run during preview. Serialise the final
     // recheck, Git write and saved result with the stop decision.
     let _lock = tree.lock()?;

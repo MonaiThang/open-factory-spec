@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::checkout::Target;
 use crate::failover::Outcome;
-use crate::issue::Issue;
+use crate::issue::{Issue, Requirements};
 use crate::private;
 use crate::settings::{Profile, Settings};
 use crate::worktree::{self, Prepared};
@@ -244,6 +244,28 @@ fn linked_issue(db: &Connection, profile: Profile, id: Uuid) -> Result<Option<Is
         .transpose()
 }
 
+fn ticket_version(db: &Connection, id: Uuid, revision: i64) -> Result<Option<String>> {
+    if !has_table(db, "ticket_versions")? {
+        return Ok(None);
+    }
+    db.query_row(
+        "SELECT digest FROM ticket_versions WHERE run_id=? AND revision=?",
+        params![id.to_string(), revision],
+        |row| row.get(0),
+    )
+    .optional()
+    .context("Cannot read the ticket version.")
+}
+
+fn save_ticket_version(tx: &Transaction<'_>, id: Uuid, revision: i64, digest: &str) -> Result<()> {
+    insert_one(
+        tx,
+        "INSERT INTO ticket_versions (run_id, revision, digest) VALUES (?, ?, ?)",
+        params![id.to_string(), revision, digest],
+    )
+    .context("Cannot save the ticket version.")
+}
+
 fn planning_profile(db: &Connection, id: Uuid) -> Result<Option<String>> {
     if !has_table(db, "planning_attempts")? {
         return Ok(None);
@@ -284,6 +306,10 @@ impl Store {
 
     pub fn issue(&self, id: Uuid) -> Result<Option<Issue>> {
         linked_issue(&self.db, self.profile, id)
+    }
+
+    pub fn ticket_version(&self, plan: &Plan) -> Result<Option<String>> {
+        ticket_version(&self.db, plan.id, plan.revision)
     }
 
     pub fn implementation(&self, plan: &Plan) -> Result<Option<Implementation>> {
@@ -352,7 +378,7 @@ impl Store {
         &mut self,
         target: &Target,
         request: &[u8],
-        issue: Option<&Issue>,
+        ticket: Option<&Requirements>,
     ) -> Result<Uuid> {
         let id = Uuid::new_v4();
         let tx = self
@@ -381,13 +407,14 @@ impl Store {
             ],
         )
         .context("Cannot record the planning attempt.")?;
-        if let Some(issue) = issue {
+        if let Some(ticket) = ticket {
             insert_one(
                 &tx,
                 "INSERT INTO run_issues (run_id, url) VALUES (?, ?)",
-                params![id.to_string(), issue.url],
+                params![id.to_string(), ticket.issue.url],
             )
             .context("Cannot save the linked issue.")?;
+            save_ticket_version(&tx, id, 1, &ticket.version)?;
         }
         tx.commit().context("Cannot save the planning attempt.")?;
         Ok(id)
@@ -536,6 +563,22 @@ impl Store {
             inserted == 1,
             "This revision request is stale. Check status."
         );
+        if revision > 1
+            && let Some(previous) = ticket_version(&tx, id, revision - 1)?
+        {
+            // A manual replacement remains bound to the same requirements.
+            let version = match submission {
+                Submission::AgentRevision(_, _, attempt, _) => {
+                    &attempt
+                        .ticket
+                        .as_ref()
+                        .context("Missing revision ticket.")?
+                        .version
+                }
+                _ => &previous,
+            };
+            save_ticket_version(&tx, id, revision, version)?;
+        }
         if revision > 1 && workflow && has_table(&tx, "worktrees")? {
             // Advance only the active plan pointer. The original Git registration,
             // approvals, dispatches, checks and review records stay intact.

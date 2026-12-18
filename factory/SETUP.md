@@ -367,8 +367,8 @@ executables:
   codex: '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
 ```
 
-For enterprise, the optional executable keys are `codex`, `claude` and
-`acli`. For experiments, use `opencode`. Keep all overrides in one
+For enterprise, the optional executable keys are `codex`, `claude`, `acli`,
+`twg` and `gh`. For experiments, use `opencode` and `gh`. Keep all overrides in one
 `executables` mapping. A successful `init` checks the registered checkouts
 and prepares the database. It does not launch an agent or verify sign-in.
 
@@ -394,10 +394,17 @@ The runner calls live agents for research, planning, implementation and
 
 | Profile | Tool and command | Live runner support | Role |
 | --- | --- | --- | --- |
+| Enterprise | [Teamwork Graph CLI](https://developer.atlassian.com/cloud/twg-cli/) `twg` | Jira dashboard intake | Read the summary and description from the site in the ticket URL. |
+| Both | [GitHub CLI](https://cli.github.com/) `gh` | GitHub dashboard intake | Read the issue title and body from GitHub.com. |
 | Enterprise | [Codex](https://developers.openai.com/codex/cli/) `codex` | Plans, revises, implements and reviews | Primary implementer and backup reviewer. |
 | Enterprise | [Claude Code](https://code.claude.com/docs/en/setup) `claude` | Plans, revises, implements and reviews | Primary reviewer and fallback when Codex could not start. |
 | Enterprise | [Rovo Dev](https://support.atlassian.com/rovo/docs/install-and-run-rovo-dev-cli-on-your-device/) `acli` | [Internal research](README.md#research-an-internal-question) | Search Jira and Confluence with dated citations. |
 | Experiment | [OpenCode](https://opencode.ai/docs/) `opencode` | [Personal experiments](README.md#run-a-personal-experiment) on macOS | Plan, revise, implement and review using verified free models. |
+
+Dashboard intake needs only the CLI for your chosen tracker. Use its normal
+sign-in flow and an account with read access to the ticket. Check that
+`twg jira workitem get --help` or `gh api --help` works in the terminal
+that launches the dashboard. Keep credentials out of factory settings.
 
 Linux, WSL and native Windows support manual experiment plans and
 simulations. Live OpenCode requires macOS process isolation. Skip

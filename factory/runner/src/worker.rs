@@ -151,7 +151,7 @@ pub fn claude_attempt(mut command: Command, state: &Path) -> Result<Primary> {
     Ok(Primary::Plan(reply.result.into_bytes()))
 }
 
-fn finish(mut child: Child, tool: &str, timeout: Duration) -> Result<()> {
+pub(crate) fn finish(mut child: Child, tool: &str, timeout: Duration) -> Result<()> {
     match child.wait_timeout(timeout) {
         Ok(Some(status)) if status.success() => Ok(()),
         Ok(Some(_)) => bail!("{tool} failed. Check the CLI and sign-in before retrying."),

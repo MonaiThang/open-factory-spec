@@ -107,11 +107,20 @@ impl Dashboard {
 
     fn assign(&self) -> Value {
         let submission = self.get("/api")["submission"].clone();
+        let url = github_ticket();
+        let fetched = self.fetch_issue(&url);
         let body = json!({
-            "repository": "github/acme/demo", "request": REQUEST, "submission": submission
+            "repository": "github/acme/demo", "submission": submission,
+            "issue": fetched["issue"]["url"], "version": fetched["version"]
         });
         assert_eq!(self.post("/api/plan", body).0, 202);
         self.settled()
+    }
+
+    fn fetch_issue(&self, url: &str) -> Value {
+        let (status, body) = self.post("/api/issue", json!(url));
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str(&body).unwrap()
     }
 
     fn settled(&self) -> Value {
@@ -132,6 +141,61 @@ impl Dashboard {
 
 fn calls(fixture: &Fixture) -> String {
     fs::read_to_string(fixture.home.join("calls")).unwrap_or_default()
+}
+
+fn install_ticket_tools(fixture: &Fixture) {
+    for (name, script) in [
+        (
+            "gh",
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$HOME/gh-calls\"\ncat \"$HOME/gh-response\"\n",
+        ),
+        (
+            "twg",
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"$HOME/twg-calls\"\ncat \"$HOME/twg-response\"\n",
+        ),
+    ] {
+        let executable = fixture.home.join(name);
+        fixture.write_private(&executable, script);
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+fn github_ticket() -> String {
+    "https://github.com/acme/demo/issues/62".to_owned()
+}
+
+fn set_github_issue(fixture: &Fixture, title: &str, body: &str) {
+    fixture.write_private(
+        &fixture.home.join("gh-response"),
+        serde_json::to_vec(&json!({"html_url": github_ticket(), "title": title, "body": body}))
+            .unwrap(),
+    );
+}
+
+fn set_jira_issue(fixture: &Fixture, url: &str, summary: &str, description: Value) {
+    fixture.write_private(
+        &fixture.home.join("twg-response"),
+        serde_json::to_vec(&json!({
+            "data": {"key": "DEMO-123", "url": url, "summary": summary, "description": description}
+        }))
+        .unwrap(),
+    );
+}
+
+fn reject_github_issue_fetch(fixture: &Fixture) {
+    let executable = fixture.home.join("gh");
+    fixture.write_private(&executable, "#!/bin/sh\nexit 17\n");
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn planner_with_ticket_tools(fixture: &mut Fixture, repo: &Repo, mode: &str) {
+    planner(fixture, repo, mode);
+    install_ticket_tools(fixture);
+    set_github_issue(
+        fixture,
+        "Improve the demo widget",
+        "Acceptance details for the widget.",
+    );
 }
 
 fn approve(dashboard: &Dashboard, id: &str, pending: &Value) -> Value {
@@ -159,7 +223,7 @@ fn jira_ticket(scheme: &str) -> String {
 #[test]
 fn dashboard_plans_and_reviews_a_registered_checkout() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "success");
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
     let dashboard = Dashboard::start(&fixture);
     assert_eq!(dashboard.request("GET", "/", None, false, None).0, 200);
     let initial = dashboard.get("/api");
@@ -173,9 +237,27 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     let submission = initial["submission"].as_str().unwrap();
     uuid::Uuid::parse_str(submission).unwrap();
     let ticket = jira_ticket("https");
+    set_jira_issue(
+        &fixture,
+        &ticket,
+        "Improve the demo widget",
+        json!({"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Acceptance details for the widget."}]}]}),
+    );
+    let fetched = dashboard.fetch_issue(&format!("{ticket}?foo=abc"));
+    assert_eq!(fetched["title"], "Improve the demo widget");
+    assert_eq!(fetched["description"], "Acceptance details for the widget.");
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("twg-calls")).unwrap(),
+        format!(
+            "jira workitem get DEMO-123 --site {} --fields summary,description --output json --output-summary none --timeout-ms 15000\n",
+            ticket
+                .trim_start_matches("https://")
+                .trim_end_matches("/browse/DEMO-123")
+        )
+    );
     let plan_request = json!({
-        "repository": "github/acme/demo", "request": REQUEST, "submission": submission,
-        "issue": format!("{ticket}?foo=abc")
+        "repository": "github/acme/demo", "submission": submission,
+        "issue": fetched["issue"]["url"], "version": fetched["version"]
     });
     let issue = json!({"label": "DEMO-123", "url": ticket});
     assert_eq!(dashboard.post("/api/plan", plan_request.clone()).0, 202);
@@ -188,6 +270,8 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     assert_eq!(runs[0]["issue"], issue);
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains(issue["url"].as_str().unwrap()));
+    assert!(prompt.contains("Improve the demo widget"));
+    assert!(prompt.contains("Acceptance details for the widget."));
     assert!(!prompt.contains("foo=abc"));
     assert_eq!(runs[0]["state"], "pending");
     assert!(runs[0]["revision"].is_number());
@@ -199,6 +283,7 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
     assert_eq!(review["issue"], issue);
     assert_eq!(review["text"], PLAN);
     assert_eq!(review["state"], "pending");
+    assert_ne!(review["version"], fetched["version"]);
     for key in ["base", "checkout", "digest", "workflow", "version"] {
         assert!(!review[key].is_null(), "missing {key}");
     }
@@ -246,10 +331,15 @@ fn dashboard_plans_and_reviews_a_registered_checkout() {
             .0,
         200
     );
+    let approved = dashboard.get(&path);
+    assert_eq!(approved["issue"], issue);
+    assert_eq!(dashboard.get("/api")["runs"][0]["issue"], issue);
     assert!(text(&fixture.status(Some(id)).stdout).contains("approved"));
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains("Include accessibility"));
     assert!(prompt.contains(issue["url"].as_str().unwrap()));
+    assert!(prompt.contains("Improve the demo widget"));
+    assert!(prompt.contains("Acceptance details for the widget."));
     assert!(!prompt.contains("foo=abc"));
     assert_eq!(dashboard.post("/api/plan", plan_request).0, 409);
     assert_eq!(dashboard.settled()["runs"].as_array().unwrap().len(), 1);
@@ -413,17 +503,19 @@ fn a_failed_browser_implementation_stays_started_and_cannot_be_replayed() {
 #[test]
 fn dashboard_rejects_unauthorised_and_invalid_requests() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "success");
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
     let dashboard = Dashboard::start(&fixture);
     let initial = dashboard.get("/api");
+    let fetched = dashboard.fetch_issue(&github_ticket());
     let body = json!({
-        "repository": "github/acme/demo", "request": REQUEST, "submission": initial["submission"]
+        "repository": "github/acme/demo", "submission": initial["submission"],
+        "issue": fetched["issue"]["url"], "version": fetched["version"]
     });
     let origin = format!("http://{}", dashboard.address);
     let mut unknown = body.clone();
     unknown["repository"] = json!("github/acme/unknown");
     let mut empty = body.clone();
-    empty["request"] = json!("  ");
+    empty["issue"] = json!("  ");
     for (status, _) in [
         dashboard.request("GET", "/api", None, false, None),
         dashboard.request(
@@ -437,7 +529,7 @@ fn dashboard_rejects_unauthorised_and_invalid_requests() {
         dashboard.request(
             "POST",
             "/api/plan",
-            Some(body),
+            Some(body.clone()),
             true,
             Some("http://example.invalid"),
         ),
@@ -452,32 +544,140 @@ fn dashboard_rejects_unauthorised_and_invalid_requests() {
         "https://github.com/acme/demo/pull/62",
         "https://github.com/acme/demo/issues/not-a-number",
     ] {
-        let submission = initial["submission"].clone();
-        let invalid = json!({"repository": "github/acme/demo", "request": REQUEST, "submission": submission, "issue": issue});
-        assert_eq!(dashboard.post("/api/plan", invalid).0, 400, "{issue}");
+        assert_eq!(dashboard.post("/api/issue", json!(issue)).0, 400, "{issue}");
+    }
+    for mut invalid in [
+        {
+            let mut value = body.clone();
+            value.as_object_mut().unwrap().remove("issue");
+            value
+        },
+        {
+            let mut value = body.clone();
+            value.as_object_mut().unwrap().remove("version");
+            value
+        },
+        {
+            let mut value = body.clone();
+            value.as_object_mut().unwrap().remove("submission");
+            value
+        },
+        {
+            let mut value = body.clone();
+            value["request"] = json!(REQUEST);
+            value
+        },
+        {
+            let mut value = body.clone();
+            value["version"] = json!("stale-version");
+            value
+        },
+    ] {
+        let (status, _) = dashboard.post("/api/plan", invalid.take());
+        assert!((400..500).contains(&status), "unexpected status {status}");
     }
     assert!(dashboard.get("/api")["runs"].as_array().unwrap().is_empty());
     assert!(!fixture.home.join("calls").exists());
 }
 
 #[test]
-fn changed_source_blocks_approval_but_allows_stopping() {
+fn changed_ticket_before_plan_is_rejected_without_planning() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "success");
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
+    let dashboard = Dashboard::start(&fixture);
+    let submission = dashboard.get("/api")["submission"].clone();
+    let fetched = dashboard.fetch_issue(&github_ticket());
+    set_github_issue(
+        &fixture,
+        "Changed after fetch",
+        "Updated acceptance details.",
+    );
+    let body = json!({
+        "repository": "github/acme/demo", "submission": submission,
+        "issue": fetched["issue"]["url"], "version": fetched["version"]
+    });
+    let (status, response) = dashboard.post("/api/plan", body);
+    assert_eq!(status, 409, "{response}");
+    assert!(calls(&fixture).is_empty());
+    assert!(dashboard.get("/api")["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn rejected_ticket_fetch_does_not_fall_back_to_the_link() {
+    let (mut fixture, repo) = registered_checkout();
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
+    reject_github_issue_fetch(&fixture);
+    let dashboard = Dashboard::start(&fixture);
+    let url = github_ticket();
+    let (status, body) = dashboard.post("/api/issue", json!(url));
+    assert!(!(200..300).contains(&status), "{status}: {body}");
+
+    let state = dashboard.get("/api");
+    let (status, body) = dashboard.post(
+        "/api/plan",
+        json!({
+            "repository": "github/acme/demo", "submission": state["submission"],
+            "issue": github_ticket(), "version": ""
+        }),
+    );
+    assert_eq!(status, 502, "{body}");
+    assert!(calls(&fixture).is_empty());
+    assert!(dashboard.get("/api")["runs"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn changed_ticket_blocks_approval_but_allows_stopping() {
+    let (mut fixture, repo) = registered_checkout();
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
     let dashboard = Dashboard::start(&fixture);
     let state = dashboard.assign();
     let id = state["runs"][0]["id"].as_str().unwrap();
-    assert_eq!(state["runs"][0].get("issue"), Some(&Value::Null));
+    assert_eq!(state["runs"][0]["issue"]["label"], "acme/demo#62");
     let path = format!("/api/runs/{id}");
     let review = dashboard.get(&path);
-    assert_eq!(review.get("issue"), Some(&Value::Null));
+    assert_eq!(review["issue"]["label"], "acme/demo#62");
+    set_github_issue(
+        &fixture,
+        "Changed before approval",
+        "Updated acceptance details.",
+    );
+    let decision = format!("{path}/decision");
+    let (status, _) = dashboard.post(
+        &decision,
+        json!({"version": review["version"], "decision": "approve"}),
+    );
+    assert_eq!(status, 409);
+    assert_eq!(dashboard.get(&path)["state"], "pending");
+    assert_eq!(
+        dashboard
+            .post(
+                &decision,
+                json!({"version": review["version"], "decision": "stop"})
+            )
+            .0,
+        200
+    );
+    assert!(text(&fixture.status(Some(id)).stdout).contains("stopped"));
+}
+
+#[test]
+fn changed_source_blocks_approval_but_allows_stopping() {
+    let (mut fixture, repo) = registered_checkout();
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
+    let dashboard = Dashboard::start(&fixture);
+    let state = dashboard.assign();
+    let id = state["runs"][0]["id"].as_str().unwrap();
+    assert_eq!(state["runs"][0]["issue"]["label"], "acme/demo#62");
+    let path = format!("/api/runs/{id}");
+    let review = dashboard.get(&path);
+    assert_eq!(review["issue"]["label"], "acme/demo#62");
     fixture.commit(&repo.path, "source changed");
     let decision = format!("{path}/decision");
     let (status, _) = dashboard.post(
         &decision,
         json!({"version": review["version"], "decision": "approve"}),
     );
-    assert!((400..500).contains(&status));
+    assert_eq!(status, 409);
     assert_eq!(dashboard.get(&path)["state"], "pending");
     assert_eq!(
         dashboard
@@ -494,7 +694,7 @@ fn changed_source_blocks_approval_but_allows_stopping() {
 #[test]
 fn switching_profile_locks_dashboard_reads() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "success");
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
     let dashboard = Dashboard::start(&fixture);
     let state = dashboard.assign();
     let id = state["runs"][0]["id"].as_str().unwrap();
@@ -508,7 +708,7 @@ fn switching_profile_locks_dashboard_reads() {
 #[test]
 fn failed_planning_is_visible_after_restart_and_cannot_be_approved() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "failed");
+    planner_with_ticket_tools(&mut fixture, &repo, "failed");
     let first = Dashboard::start(&fixture);
     let state = first.assign();
     assert!(state["error"].is_string());
@@ -532,12 +732,17 @@ fn failed_planning_is_visible_after_restart_and_cannot_be_approved() {
 #[test]
 fn github_issue_link_is_canonical_and_persists() {
     let (mut fixture, repo) = registered_checkout();
-    planner(&mut fixture, &repo, "success");
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
     let dashboard = Dashboard::start(&fixture);
     let submission = dashboard.get("/api")["submission"].clone();
+    let fetched = dashboard.fetch_issue("https://github.com/acme/demo/issues/62#issuecomment-11");
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("gh-calls")).unwrap(),
+        "api --hostname github.com repos/acme/demo/issues/62\n"
+    );
     let body = json!({
-        "repository": "github/acme/demo", "request": REQUEST, "submission": submission,
-        "issue": "https://github.com/acme/demo/issues/62#issuecomment-11"
+        "repository": "github/acme/demo", "submission": submission,
+        "issue": fetched["issue"]["url"], "version": fetched["version"]
     });
     assert_eq!(dashboard.post("/api/plan", body).0, 202);
     let state = dashboard.settled();
@@ -549,6 +754,8 @@ fn github_issue_link_is_canonical_and_persists() {
     assert_eq!(dashboard.get(&format!("/api/runs/{id}"))["issue"], expected);
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains(expected["url"].as_str().unwrap()));
+    assert!(prompt.contains("Improve the demo widget"));
+    assert!(prompt.contains("Acceptance details for the widget."));
     assert!(!prompt.contains("issuecomment-11"));
     let path = format!("/api/runs/{id}");
     let review = dashboard.get(&path);
@@ -557,6 +764,11 @@ fn github_issue_link_is_canonical_and_persists() {
     })).0, 200);
     let requested = dashboard.get(&path);
     let submission = dashboard.get("/api")["submission"].clone();
+    set_github_issue(
+        &fixture,
+        "Fresh revision title",
+        "Fresh revision acceptance criteria.",
+    );
     assert_eq!(
         dashboard
             .post(
@@ -571,7 +783,46 @@ fn github_issue_link_is_canonical_and_persists() {
     dashboard.settled();
     let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
     assert!(prompt.contains(expected["url"].as_str().unwrap()));
+    assert!(prompt.contains("Fresh revision title"));
+    assert!(prompt.contains("Fresh revision acceptance criteria."));
+    assert!(!prompt.contains("Acceptance details for the widget."));
     assert!(!prompt.contains("issuecomment-11"));
+    let revised = dashboard.get(&path);
+    assert_eq!(revised["state"], "pending");
+    assert_eq!(
+        dashboard
+            .post(
+                &format!("{path}/decision"),
+                json!({"version": revised["version"], "decision": "approve"})
+            )
+            .0,
+        200
+    );
+    let approved = dashboard.get(&path);
+    assert_eq!(approved["state"], "approved");
+    let calls_before_edit = calls(&fixture);
+    assert_eq!(calls_before_edit, "call\ncall\n");
+    set_github_issue(
+        &fixture,
+        "Edited after approval",
+        "Changed acceptance criteria after approval.",
+    );
+    let submission = dashboard.get("/api")["submission"].clone();
+    let (status, body) = dashboard.implement(id, &approved["version"], &submission);
+    assert_eq!(status, 202, "{body}");
+    let state = dashboard.settled();
+    assert!(state["error"].is_string(), "{state}");
+    assert!(
+        state["error"]
+            .as_str()
+            .unwrap()
+            .contains("Ticket requirements changed")
+    );
+    assert_eq!(
+        calls(&fixture),
+        calls_before_edit,
+        "implementation invoked the agent"
+    );
     let id = id.to_owned();
     drop(dashboard);
     let reopened = Dashboard::start(&fixture);

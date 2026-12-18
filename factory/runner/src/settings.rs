@@ -268,7 +268,7 @@ impl Settings {
             .context("A native OpenCode executable is required.")
     }
 
-    fn executable(&self, name: &str) -> Result<Option<PathBuf>> {
+    pub(crate) fn executable(&self, name: &str) -> Result<Option<PathBuf>> {
         ensure!(
             self.executables.is_null() || self.executables.is_mapping(),
             "Check executables in settings.yaml."

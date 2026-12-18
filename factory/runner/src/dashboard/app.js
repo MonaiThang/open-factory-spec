@@ -57,7 +57,9 @@ async function api(path, payload) {
   if (response.status === 412) disconnect();
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
-    throw new Error(details.error || "Could not complete the request. Refresh the plan history before retrying.");
+    const error = new Error(details.error || "Could not complete the request. Refresh the plan history before retrying.");
+    error.status = response.status;
+    throw error;
   }
   connection(true);
   return response.json();
@@ -90,35 +92,69 @@ function showIssue(id, issue) {
 const issueInput = el("issue");
 const issueHint = el("issue-hint");
 const issueHelp = issueHint.textContent;
-let previewTimer;
-function resetIssue() {
-  clearTimeout(previewTimer);
+let fetchedIssue = null;
+let issueGeneration = 0;
+let fetchingIssue = false;
+let confirmingDraft = false;
+
+function clearIssue(hint = issueHelp) {
+  ++issueGeneration;
+  fetchingIssue = false;
+  fetchedIssue = null;
   issueInput.removeAttribute("aria-invalid");
   issueHint.classList.remove("invalid");
-  issueHint.textContent = issueHelp;
+  issueHint.textContent = hint;
+  el("ticket-preview").hidden = true;
+  el("fetch-issue").textContent = "Fetch ticket";
+  updateButtons();
+}
+
+function displayIssue(ticket) {
+  fetchedIssue = ticket;
+  showIssue("ticket-link", ticket.issue);
+  el("ticket-title").textContent = ticket.title || ticket.issue.label;
+  el("ticket-description").textContent = ticket.description || "No description provided.";
+  el("ticket-preview").hidden = false;
+  issueInput.value = ticket.issue.url;
+  issueHint.textContent = "Ticket fetched. Review the details below.";
+  el("fetch-issue").textContent = "Refresh ticket";
 }
 
 async function previewIssue() {
-  clearTimeout(previewTimer);
+  message("error", "");
   const value = issueInput.value.trim();
-  if (!value) return null;
+  if (!value || !issueInput.checkValidity()) {
+    issueInput.reportValidity();
+    return;
+  }
+  const version = ++issueGeneration;
+  fetchingIssue = true;
+  fetchedIssue = null;
+  el("ticket-preview").hidden = true;
+  issueInput.removeAttribute("aria-invalid");
+  issueHint.classList.remove("invalid");
+  issueHint.textContent = "Fetching ticket details…";
+  el("fetch-issue").textContent = "Fetching…";
+  updateButtons();
   try {
-    const issue = await api("/issue", value);
-    if (value !== issueInput.value.trim()) return;
-    resetIssue();
-    showIssue("issue-hint", issue);
-    return issue;
+    const ticket = await api("/issue", value);
+    if (version !== issueGeneration) return;
+    displayIssue(ticket);
   } catch (error) {
-    if (value !== issueInput.value.trim()) return;
+    if (version !== issueGeneration) return;
     issueInput.setAttribute("aria-invalid", "true");
     issueHint.classList.add("invalid");
     issueHint.textContent = error.message;
+    el("fetch-issue").textContent = "Fetch ticket";
+  } finally {
+    if (version === issueGeneration) {
+      fetchingIssue = false;
+      updateButtons();
+    }
   }
 }
-issueInput.oninput = () => {
-  resetIssue();
-  if (issueInput.value) previewTimer = setTimeout(previewIssue, 300);
-};
+issueInput.oninput = () => clearIssue();
+el("fetch-issue").onclick = previewIssue;
 
 function renderHistory() {
   el("runs").replaceChildren(...data.runs.map(run => {
@@ -215,7 +251,9 @@ async function renderPage(version) {
 
 function updateButtons() {
   el("new").disabled = !data || sending;
-  el("draft").disabled = sending || data?.busy || !data?.repositories.length;
+  issueInput.disabled = repo.disabled = sending;
+  el("draft").disabled = sending || confirmingDraft || fetchingIssue || !fetchedIssue || data?.busy || !data?.repositories.length;
+  el("fetch-issue").disabled = sending || fetchingIssue;
   for (const button of el("review").querySelectorAll("button")) button.disabled = sending;
   el("implement").disabled = el("replacement").disabled = sending || data?.busy;
 }
@@ -241,9 +279,10 @@ async function refresh() {
     if (selected === "drafting" && !data.busy) selected = null;
     // Retain the draft on a failed launch without overwriting a new task.
     if (!data.busy && submittedTask) {
-      if (data.error && !repo.value && !issueInput.value && !el("task").value && !el("criteria").value) {
-        for (const [key, value] of Object.entries(submittedTask)) el(key).value = value;
-        previewIssue();
+      if (data.error && !repo.value && !issueInput.value) {
+        repo.value = submittedTask.repository;
+        issueInput.value = submittedTask.issue;
+        displayIssue(submittedTask.ticket);
       }
       submittedTask = null;
     }
@@ -298,9 +337,9 @@ async function submit(path, body, drafting = false) {
   try {
     await api(path, body);
     if (path === "/plan") {
-      submittedTask = {repository: repo.value, issue: body.issue || "", task: el("task").value, criteria: el("criteria").value};
+      submittedTask = {repository: repo.value, issue: issueInput.value, ticket: fetchedIssue};
       el("assignment").reset();
-      resetIssue();
+      clearIssue();
     }
     if (drafting) selected = "drafting";
     currentPlan = null;
@@ -308,6 +347,7 @@ async function submit(path, body, drafting = false) {
     window.scrollTo(0, 0);
     await refresh();
   } catch (error) {
+    if (path === "/plan" && error.status === 409) clearIssue("The ticket may have changed. Refresh it before drafting again.");
     message("error", error.message);
     el("error").scrollIntoView({block: "nearest"});
   } finally {
@@ -383,21 +423,23 @@ el("assignment").onsubmit = async event => {
     message("error", "Select a registered repository from the list.");
     return repo.focus();
   }
-  const task = el("task").value.trim();
-  const criteria = el("criteria").value.trim();
-  const request = task + (criteria ? "\n\nAcceptance criteria\n" + criteria : "");
-  if (!task || new TextEncoder().encode(request).length > 65536) {
-    message("error", "Enter a task and keep the combined request within 64 KiB.");
-    return el("task").focus();
+  if (!fetchedIssue || fetchingIssue || confirmingDraft || sending) {
+    message("error", "Fetch the ticket before drafting a plan.");
+    return issueInput.focus();
   }
-  const input = {request, repository: repo.value, submission: data.submission};
-  const issue = await previewIssue();
-  if (issue === undefined) return issueInput.focus();
-  if (issue) input.issue = issue.url;
-  const reference = issue ? " The planner receives " + issue.url + " as a reference only." : "";
-  if (await confirmAction("Draft this plan?", "The planner can read " + input.repository +
-    " and your task." + reference + " " + el("usage").textContent, "Draft plan")) {
-    await submit("/plan", input, true);
+  const ticket = fetchedIssue;
+  const input = {repository: repo.value, submission: data.submission, issue: ticket.issue.url, version: ticket.version};
+  confirmingDraft = true;
+  updateButtons();
+  try {
+    if (await confirmAction("Draft this plan?", "The planner can read " + input.repository +
+      " and will receive the title and description of " + ticket.issue.label +
+      ". The ticket stays unchanged. " + el("usage").textContent, "Draft plan")) {
+      await submit("/plan", input, true);
+    }
+  } finally {
+    confirmingDraft = false;
+    updateButtons();
   }
 };
 
@@ -439,10 +481,11 @@ el("revision-form").onsubmit = event => {
   decide("revise", el("feedback").value);
 };
 el("replacement").onclick = async () => {
-  const {version, id} = currentPlan;
+  const {version, id, ticketVersion} = currentPlan;
   const submission = data.submission;
+  const details = ticketVersion ? "The runner will fetch the latest ticket requirements. " : "";
   if (await confirmAction("Draft a revised plan?",
-    "The planner receives the saved plan, your feedback and any reviewed patch. " + el("usage").textContent,
+    details + "The planner receives the saved plan, your feedback and any reviewed patch. " + el("usage").textContent,
     "Draft revision")) {
     await submit("/runs/" + id + "/revise", {version, submission}, true);
   }

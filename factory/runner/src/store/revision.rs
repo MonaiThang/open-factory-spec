@@ -6,12 +6,14 @@ use super::{
     Plan, Store, Submission, change, digest, display_text, fallback_summary, has_table, insert_one,
 };
 use crate::failover::Outcome;
+use crate::issue::Requirements;
 use crate::settings::Profile;
 use crate::worktree::Prepared;
 
 pub struct Revision {
     pub input: String,
     fingerprint: String,
+    pub(super) ticket: Option<Requirements>,
 }
 
 pub(super) fn confirm_plan(db: &Connection, profile: Profile, plan: &Plan) -> Result<()> {
@@ -94,7 +96,13 @@ pub(super) fn confirm_tree(
     Ok(())
 }
 
-fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> Result<Revision> {
+fn request(
+    db: &Connection,
+    profile: Profile,
+    plan: &Plan,
+    tree: &Prepared,
+    ticket: Option<&Requirements>,
+) -> Result<Revision> {
     confirm_plan(db, profile, plan)?;
     let previous = plan.text()?;
     let decided_at = plan
@@ -163,7 +171,20 @@ fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
          --- Saved revision feedback ---\n{validated}\n--- End of revision feedback ---\n{excerpt}",
         plan.revision
     );
-    if let Some(issue) = super::linked_issue(db, profile, plan.id)? {
+    let linked = super::linked_issue(db, profile, plan.id)?;
+    if let Some(ticket) = ticket {
+        ensure!(
+            linked.is_some_and(|issue| issue.url == ticket.issue.url)
+                && super::ticket_version(db, plan.id, plan.revision)?.is_some(),
+            "The linked ticket changed. Check status."
+        );
+        input.push_str("\n\n");
+        input.push_str(&ticket.prompt()?);
+    } else if let Some(issue) = linked {
+        ensure!(
+            super::ticket_version(db, plan.id, plan.revision)?.is_none(),
+            "Fetch the ticket before revising."
+        );
         issue.append_reference(&mut input);
     }
     let path = tree.path.to_str().context("Worktree path must be UTF-8.")?;
@@ -188,6 +209,7 @@ fn request(db: &Connection, profile: Profile, plan: &Plan, tree: &Prepared) -> R
     Ok(Revision {
         input,
         fingerprint: digest(&binding),
+        ticket: ticket.cloned(),
     })
 }
 
@@ -220,7 +242,12 @@ impl Store {
             .context("Cannot check revision planning history.")
     }
 
-    pub fn begin_revision(&mut self, plan: &Plan, tree: &Prepared) -> Result<Revision> {
+    pub fn begin_revision(
+        &mut self,
+        plan: &Plan,
+        tree: &Prepared,
+        ticket: Option<&Requirements>,
+    ) -> Result<Revision> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -250,7 +277,7 @@ impl Store {
         }
         tx.execute_batch(include_str!("../schema.sql"))
             .context("Cannot initialise revision planning storage.")?;
-        let attempt = request(&tx, self.profile, plan, tree)?;
+        let attempt = request(&tx, self.profile, plan, tree, ticket)?;
         let existing: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM revision_attempts WHERE run_id=? AND revision=?)",
             params![plan.id.to_string(), plan.revision],
@@ -355,7 +382,7 @@ pub(super) fn check(
     attempt: &Revision,
     fallback: Option<Outcome>,
 ) -> Result<()> {
-    let current = request(db, profile, plan, tree)?;
+    let current = request(db, profile, plan, tree, attempt.ticket.as_ref())?;
     ensure!(
         current.fingerprint == attempt.fingerprint && current.input == attempt.input,
         "This revision request changed since planning began. Check status."
@@ -546,7 +573,7 @@ mod tests {
             .db
             .execute("UPDATE plans SET feedback='Changed feedback'", [])
             .unwrap();
-        assert!(store.begin_revision(&plan, &tree).is_err());
+        assert!(store.begin_revision(&plan, &tree, None).is_err());
         assert!(!has_table(&store.db, "legacy_enterprise_revisions").unwrap());
         let schema_after_failure: String = store
             .db
@@ -562,7 +589,7 @@ mod tests {
             .execute("UPDATE plans SET feedback='Add tests'", [])
             .unwrap();
 
-        let attempt = store.begin_revision(&plan, &tree).unwrap();
+        let attempt = store.begin_revision(&plan, &tree, None).unwrap();
         assert!(has_table(&store.db, "legacy_enterprise_revisions").unwrap());
         let (profile, tool, fingerprint): (String, String, String) = store
             .db
@@ -616,7 +643,7 @@ mod tests {
             )
             .unwrap();
         for _ in 0..2 {
-            let error = match store.begin_revision(&plan, &tree) {
+            let error = match store.begin_revision(&plan, &tree, None) {
                 Ok(_) => panic!("legacy revision row was accepted"),
                 Err(error) => error.to_string(),
             };
@@ -662,10 +689,10 @@ mod tests {
             .db
             .execute("ALTER TABLE plans DROP COLUMN stopped_at", [])
             .unwrap();
-        let attempt = store.begin_revision(&plan, &tree).unwrap();
+        let attempt = store.begin_revision(&plan, &tree, None).unwrap();
         assert!(attempt.input.contains("private proposal"));
         assert!(attempt.input.contains("private feedback"));
-        assert!(store.begin_revision(&plan, &tree).is_err());
+        assert!(store.begin_revision(&plan, &tree, None).is_err());
         store.check_revision(&plan, &tree, &attempt, None).unwrap();
 
         // A newly loaded plan with identical normalised feedback is still a different request.
@@ -709,13 +736,13 @@ mod tests {
                  BEGIN SELECT RAISE(IGNORE); END;",
             )
             .unwrap();
-        assert!(store.begin_revision(&plan, &tree).is_err());
+        assert!(store.begin_revision(&plan, &tree, None).is_err());
         assert!(matches!(
             store.worktree(&plan, &tree.path).unwrap(),
             super::super::WorktreeState::Ready(_)
         ));
         store.db.execute("DROP TRIGGER skip_attempt", []).unwrap();
-        let attempt = store.begin_revision(&plan, &tree).unwrap();
+        let attempt = store.begin_revision(&plan, &tree, None).unwrap();
         store
             .revision_fallback(&plan, &tree, &attempt, Outcome::Unavailable)
             .unwrap();
@@ -799,7 +826,7 @@ mod tests {
                 Decision::Revise("Change evidence".into()),
             )
             .unwrap();
-        let attempt = store.begin_revision(&plan, &tree).unwrap();
+        let attempt = store.begin_revision(&plan, &tree, None).unwrap();
         assert!(
             attempt
                 .input

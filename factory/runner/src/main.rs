@@ -478,6 +478,7 @@ fn decide_plan(
         );
         current.verify_target(&plan.target)?;
         if matches!(decision, Decision::Approve) && plan.workflow {
+            issue::Requirements::verify(&current, store, plan)?;
             worktree::verify_before_approval(store, plan)?;
         }
     }

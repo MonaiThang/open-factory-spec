@@ -53,11 +53,19 @@ button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: current
 #status[data-state=staged] { background: var(--tint) }
 .intro { color: var(--muted); margin-top: 8px; margin-bottom: 32px }
 .field { margin-bottom: 24px }
-.sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 0 20px }
-.sources .field, .run small { min-width: 0; overflow-wrap: anywhere }
+.field, .run small { min-width: 0; overflow-wrap: anywhere }
 .issue-link { color: var(--teal); font-weight: 550; text-underline-offset: 3px; overflow-wrap: anywhere }
 .issue-link::after { content: " ↗" }
 #issue-hint.invalid { color: var(--red) }
+.ticket-input { display: flex; gap: 8px; align-items: stretch }
+.ticket-input .picker { flex: 1; min-width: 0 }
+.ticket-input button { white-space: nowrap }
+.ticket-preview { padding: 20px; border: 1px solid #c9dcd3; border-radius: 12px; background: #f8fcfa; overflow-wrap: anywhere }
+.ticket-heading { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 12px }
+.ticket-preview h2 { font-size: 1.15rem; line-height: 1.35 }
+.ticket-label { font-size: 13px; font-weight: 600; margin-top: 16px; margin-bottom: 5px }
+#ticket-description { white-space: pre-wrap; line-height: 1.6; max-height: 320px; overflow: auto }
+.ticket-preview .hint { margin-top: 16px }
 #issue[aria-invalid=true] { border-color: var(--red) }
 label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 8px }
 label span { font-weight: 400; color: var(--muted); margin-left: 5px; font-size: 13px }
@@ -99,8 +107,6 @@ dialog p { margin: 12px 0 24px; line-height: 1.6; color: var(--muted); overflow-
   main { padding-block: 28px }
   .intro, .field { margin-bottom: 18px }
   .actions { margin-top: 20px; padding-top: 16px }
-  #task { height: 116px }
-  #criteria { height: 86px; min-height: 76px }
 }
 @media (max-width: 760px) {
   header { padding: 0 18px; min-height: 60px }
@@ -119,6 +125,8 @@ dialog p { margin: 12px 0 24px; line-height: 1.6; color: var(--muted); overflow-
   dd { margin-bottom: 10px }
 }
 @media (max-width: 450px) {
+  .ticket-input { flex-wrap: wrap }
+  .ticket-input .picker { flex-basis: 100% }
   #profile:not(:empty) { border-left: 0; padding: 0 }
   .session { flex-direction: column; gap: 0; align-items: end; font-size: 12px }
   h1 { font-size: 1.6rem }

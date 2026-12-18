@@ -28,15 +28,16 @@ cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- dashboar
 ```
 
 Open the complete link printed in the terminal. Keep it private. Anyone
-on this machine with the link can read plans, request live drafts and
+on this machine with the link can fetch tickets using your signed-in
+tools, read plans, request live drafts,
 record plan decisions and start live implementations while the server runs.
 The server listens on `127.0.0.1` and generates a fresh link each time.
 Keep the terminal open.
 Restart the dashboard after changing settings or registered checkouts.
 
-1. Search for a registered repository. Optionally paste a direct Jira ticket
-   or GitHub issue URL. Describe one task and any acceptance criteria.
-   Omit credentials. The combined request must fit within 64 KiB.
+1. Select a registered repository and paste a [Jira or GitHub issue URL](#use-a-ticket-as-the-task).
+   Select **Fetch ticket**. Check the title, description and acceptance
+   criteria. To change them, edit the ticket and select **Refresh ticket**.
 2. Select **Draft plan** and check the repository and tools before confirming.
    This uses the same [enterprise](#draft-an-enterprise-plan) or
    [experiment](#run-a-personal-experiment) planner as the CLI. The agent
@@ -60,19 +61,30 @@ and inspect the isolated checkout. An attempt that has started cannot be
 replayed. Simulations and plans created for review only cannot start a live
 implementation.
 
-### Link a ticket to a task
+### Use a ticket as the task
 
 Paste a link such as `https://<site>.atlassian.net/browse/DEMO-123` or
-`https://github.com/example/widget-service/issues/123`. The dashboard
-shows the issue key or repository and issue number. It removes query
-parameters and fragments before saving the link. Select the entry in
-**Plan history** and open the link in **Plan review** to return to the ticket.
+`https://github.com/example/widget-service/issues/123`. Every new dashboard
+task needs a ticket. Sign in to the relevant [tracker CLI](SETUP.md#4-check-the-requested-tools)
+on this machine. Use only personal GitHub issues for experiments.
 
-The link stays with the run across revisions and restarts. The initial
-and revision planners receive the URL as a reference. The dashboard
-does not read or update the issue, so include the relevant details in
-**Task**. Keep work links out of personal experiments. The terminal
-delivery proposal still requires a Jira-style ticket ID.
+The title and description define the work. Put acceptance criteria in the
+description. Comments, attachments and separate custom fields are outside
+the request. Omit credentials and keep the combined text within 64 KiB.
+The planner receives the canonical URL and fetched text after confirmation.
+Ticket text cannot grant approvals.
+
+The runner checks the requirements again before drafting, approving,
+implementing and staging. If they change, refresh the preview before drafting
+or request a revision on a pending plan. **Draft revision** fetches the
+latest requirements. For a plan already approved, start a new run.
+If the tracker is unavailable, retry after restoring access.
+
+The dashboard reads tickets without posting comments or changing status.
+It saves the link and a digest of the requirements for each revision.
+Plans, decisions and execution records remain private to this machine.
+Earlier link-only runs and terminal file intake keep their existing behaviour.
+The terminal delivery proposal still requires a Jira-style ticket ID.
 
 ### Reopen the dashboard
 
