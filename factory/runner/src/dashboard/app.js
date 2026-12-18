@@ -1,0 +1,359 @@
+"use strict";
+
+const el = id => document.getElementById(id);
+const token = location.hash.slice(1) || history.state?.token;
+if (location.hash) history.replaceState({token}, "", "/");
+
+const labels = {
+  pending: "Needs review", approved: "Approved", revision_requested: "Changes requested",
+  stopped: "Stopped", no_plan: "No plan saved", retired: "Retired", planning: "Planning"
+};
+let data, selected, currentPlan, timer, submittedTask;
+let sending = false;
+let generation = 0;
+
+function message(id, text) {
+  el(id).hidden = !text;
+  el(id).textContent = text || "";
+}
+
+function connection(online) {
+  el("connection").classList.toggle("connected", online);
+  el("connection").textContent = online ? "Local" : "Disconnected";
+}
+
+function disconnect() {
+  connection(false);
+  clearTimeout(timer);
+  data = null;
+  currentPlan = null;
+  show(null);
+  el("runs").replaceChildren();
+  message("job", "");
+}
+
+async function api(path, payload) {
+  const options = {
+    headers: {Authorization: "Bearer " + token}, cache: "no-store", redirect: "error"
+  };
+  if (payload) {
+    options.method = "POST";
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(payload);
+  }
+  let response;
+  try {
+    response = await fetch("/api" + path, options);
+  } catch {
+    connection(false);
+    throw new Error("Lost connection. Reopen the private dashboard link and check the plan history before retrying.");
+  }
+  if (response.status === 401) {
+    disconnect();
+    throw new Error("Open the complete private link printed by factory dashboard.");
+  }
+  if (response.status === 412) disconnect();
+  if (!response.ok) {
+    const details = await response.json().catch(() => ({}));
+    throw new Error(details.error || "Could not complete the request. Refresh the plan history before retrying.");
+  }
+  connection(true);
+  return response.json();
+}
+
+function show(page) {
+  for (const id of ["assignment", "review", "waiting"]) el(id).hidden = id !== page;
+}
+
+function setBadge(badge, state) {
+  badge.className = "badge";
+  badge.dataset.state = state;
+  badge.textContent = labels[state] || state;
+}
+
+function renderHistory() {
+  el("runs").replaceChildren(...data.runs.map(run => {
+    const button = document.createElement("button");
+    button.className = "run";
+    button.setAttribute("aria-current", String(selected === run.id));
+    const title = document.createElement("strong");
+    title.textContent = run.repository.split("/").pop();
+    const subtitle = document.createElement("small");
+    subtitle.textContent = run.repository.split("/").slice(0, -1).join("/") + " · " + run.id.slice(0, 8);
+    const badge = document.createElement("span");
+    setBadge(badge, data.busy && run.id === data.active ? "planning" : run.state);
+    const time = document.createElement("time");
+    time.dateTime = run.created.replace(" ", "T") + "Z";
+    time.textContent = new Date(time.dateTime).toLocaleDateString("en-AU", {day:"numeric", month:"short"});
+    button.append(title, subtitle, badge, time);
+    button.onclick = () => select(run.id);
+    return button;
+  }));
+}
+
+function showReview(plan) {
+  currentPlan = plan;
+  show("review");
+  el("summary").textContent = plan.repository + (plan.workflow ? "" : " · Review only");
+  setBadge(el("status"), plan.state);
+  for (const key of ["base", "digest", "checkout"]) el(key).textContent = plan[key];
+  el("run").textContent = plan.id;
+  el("revision").textContent = "Revision " + plan.revision;
+  // Repository names, agent output and user input are always plain text.
+  el("plan").textContent = plan.text;
+  el("previous").hidden = !plan.feedback;
+  el("notes").textContent = plan.feedback;
+  const pending = plan.state === "pending";
+  const changes = plan.state === "revision_requested";
+  el("decisions").hidden = !changes && !pending;
+  el("revision-form").hidden = true;
+  el("feedback").value = "";
+  el("approve").hidden = el("change").hidden = !pending;
+  el("replacement").hidden = !changes || !plan.canRevise;
+  el("handoff").hidden = plan.state !== "approved" || !plan.workflow;
+  el("command").textContent = "factory resume " + plan.id;
+  const outcome = {
+    approved: "Plan approved. Approval alone does not start implementation.",
+    pending: "Approval covers only this revision. Implementation is a separate step.",
+    stopped: "This run is closed. Its plan and decisions are saved locally.",
+    revision_requested: plan.canRevise
+      ? "Feedback saved. A new draft will need your approval."
+      : "Check the run in your terminal. To supply a replacement, use factory revise " + plan.id + " --plan FILE."
+  };
+  el("outcome").textContent = outcome[plan.state];
+}
+
+async function renderPage(version) {
+  if (!selected) return show("assignment");
+  const run = data.runs.find(item => item.id === selected);
+  const working = data.busy && (selected === "drafting" || data.active === selected);
+  if (working || !run || ["retired", "no_plan"].includes(run.state)) {
+    currentPlan = null;
+    show("waiting");
+    el("waiting-title").textContent = working ? "Drafting your plan" : run?.state === "retired" ? "Retired run" : "No plan saved";
+    el("waiting-text").textContent = working
+      ? "The planner is working in a separate checkout. Your plan will open here when it’s ready."
+      : run?.state === "retired" ? "Start a new task to revisit this work."
+      : "Check that the planner has stopped and inspect its checkout before starting another attempt.";
+    message("waiting-id", run && "factory status " + run.id);
+    return;
+  }
+  const plan = await api("/runs/" + selected);
+  if (version === generation && plan.version !== currentPlan?.version) showReview(plan);
+}
+
+function updateButtons() {
+  el("new").disabled = !data || sending;
+  el("draft").disabled = sending || data?.busy || !data?.repositories.length;
+  el("replacement").disabled = sending || data?.busy;
+  for (const button of el("review").querySelectorAll("button:not(#replacement)")) button.disabled = sending;
+}
+
+async function refresh() {
+  const version = ++generation;
+  clearTimeout(timer);
+  message("error", "");
+  try {
+    const snapshot = await api("");
+    if (version !== generation) return;
+    data = snapshot;
+    el("profile").textContent = data.profile;
+    el("usage").textContent = data.profile === "enterprise"
+      ? "Codex plans first, with Claude Code as fallback. Planning may use credits."
+      : "OpenCode uses verified free models. Use personal repositories and non-work data only.";
+    const count = data.repositories.length;
+    el("registry").textContent = count
+      ? count + (count === 1 ? " registered repository" : " registered repositories")
+      : "Register a checkout and run factory init before assigning a task.";
+    if (selected === undefined) selected = data.busy ? "drafting" : null;
+    if (selected === "drafting" && data.active) selected = data.active;
+    if (selected === "drafting" && !data.busy) selected = null;
+    // Retain the draft on a failed launch without overwriting a new task.
+    if (!data.busy && submittedTask) {
+      if (data.error && !repo.value && !el("task").value && !el("criteria").value) {
+        for (const [key, value] of Object.entries(submittedTask)) el(key).value = value;
+      }
+      submittedTask = null;
+    }
+    el("job").classList.toggle("failure", Boolean(data.error));
+    const failure = data.error && (!data.active || selected === data.active) ? data.error : "";
+    message("job", failure || (data.busy && (!selected || selected !== data.active) && selected !== "drafting"
+      ? "A plan is being drafted. You can start another request when it finishes." : ""));
+    renderHistory();
+    await renderPage(version);
+  } catch (error) {
+    if (version !== generation) return;
+    message("error", error.message);
+  } finally {
+    if (version === generation) {
+      updateButtons();
+      if (data?.busy) timer = setTimeout(refresh, 1500);
+    }
+  }
+}
+
+function select(id) {
+  if (sending) return;
+  selected = id;
+  currentPlan = null;
+  show(null);
+  window.scrollTo(0, 0);
+  refresh();
+}
+
+function confirmAction(question, explanation, label) {
+  const dialog = el("confirm");
+  el("question").textContent = question;
+  el("explanation").textContent = explanation;
+  el("proceed").textContent = label;
+  el("proceed").classList.toggle("danger", label === "Stop run");
+  return new Promise(resolve => {
+    el("back").onclick = () => dialog.close("cancel");
+    el("proceed").onclick = () => dialog.close("proceed");
+    dialog.onclose = () => resolve(dialog.returnValue === "proceed");
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+}
+
+async function submit(path, body, drafting = false) {
+  if (sending) return;
+  sending = true;
+  ++generation;
+  clearTimeout(timer);
+  updateButtons();
+  try {
+    await api(path, body);
+    if (path === "/plan") {
+      submittedTask = {repository: repo.value, task: el("task").value, criteria: el("criteria").value};
+      el("assignment").reset();
+    }
+    if (drafting) selected = "drafting";
+    currentPlan = null;
+    show(null);
+    window.scrollTo(0, 0);
+    await refresh();
+  } catch (error) {
+    message("error", error.message);
+    el("error").scrollIntoView({block: "nearest"});
+  } finally {
+    sending = false;
+    updateButtons();
+  }
+}
+
+const repo = el("repository");
+const choices = el("choices");
+let highlighted = -1;
+function closeChoices() {
+  choices.hidden = true;
+  repo.setAttribute("aria-expanded", "false");
+  repo.removeAttribute("aria-activedescendant");
+  highlighted = -1;
+}
+function choose(item) {
+  repo.value = item.textContent;
+  closeChoices();
+}
+function filterChoices() {
+  closeChoices();
+  if (!data) return;
+  const match = repo.value.trim().toLowerCase();
+  const names = data.repositories.filter(name => name.toLowerCase().includes(match));
+  choices.replaceChildren(...names.map((name, index) => {
+    const item = document.createElement("div");
+    item.setAttribute("role", "option");
+    item.id = "repository-" + index;
+    item.textContent = name;
+    item.onmousedown = event => event.preventDefault();
+    item.onclick = () => choose(item);
+    return item;
+  }));
+  if (!names.length) {
+    const empty = document.createElement("div");
+    empty.textContent = "No matching repositories";
+    choices.append(empty);
+  }
+  choices.hidden = false;
+  repo.setAttribute("aria-expanded", "true");
+}
+repo.onfocus = repo.oninput = repo.onclick = filterChoices;
+repo.onblur = closeChoices;
+repo.onkeydown = event => {
+  if (event.key === "Escape" && !choices.hidden) {
+    event.preventDefault();
+    closeChoices();
+  }
+  if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+  if (choices.hidden && event.key !== "Enter") filterChoices();
+  if (choices.hidden) return;
+  const items = choices.querySelectorAll("[role=option]");
+  if (!items.length) return;
+  event.preventDefault();
+  if (event.key === "Enter") {
+    if (highlighted >= 0 || items.length === 1) choose(items[Math.max(0, highlighted)]);
+    return;
+  }
+  highlighted = event.key === "ArrowDown" ? (highlighted + 1) % items.length
+    : highlighted <= 0 ? items.length - 1 : highlighted - 1;
+  items.forEach((item, index) => item.setAttribute("aria-selected", String(index === highlighted)));
+  repo.setAttribute("aria-activedescendant", items[highlighted].id);
+  items[highlighted].scrollIntoView({block: "nearest"});
+};
+
+el("refresh").onclick = refresh;
+el("new").onclick = () => select(null);
+el("assignment").onsubmit = async event => {
+  event.preventDefault();
+  if (!data.repositories.includes(repo.value)) {
+    message("error", "Select a registered repository from the list.");
+    return repo.focus();
+  }
+  const task = el("task").value.trim();
+  const criteria = el("criteria").value.trim();
+  const request = task + (criteria ? "\n\nAcceptance criteria\n" + criteria : "");
+  if (!task || new TextEncoder().encode(request).length > 65536) {
+    message("error", "Enter a task and keep the combined request within 64 KiB.");
+    return el("task").focus();
+  }
+  const input = {request, repository: repo.value, submission: data.submission};
+  if (await confirmAction("Draft this plan?", "The planner can read " + input.repository +
+    " and your task. " + el("usage").textContent, "Draft plan")) {
+    await submit("/plan", input, true);
+  }
+};
+
+async function decide(decision, feedback) {
+  const {version, id, revision, repository} = currentPlan;
+  if (decision === "approve" && !await confirmAction("Approve revision " + revision + "?",
+    "This records approval for " + repository + ". Implementation stays paused.", "Approve plan")) return;
+  if (decision === "stop" && !await confirmAction("Stop this run?",
+    "This permanently closes the run for " + repository + ". Its history stays on this machine.", "Stop run")) return;
+  await submit("/runs/" + id + "/decision", {version, decision, feedback});
+}
+el("approve").onclick = () => decide("approve");
+el("stop").onclick = () => decide("stop");
+el("change").onclick = () => {
+  el("decisions").hidden = true;
+  el("revision-form").hidden = false;
+  el("feedback").focus();
+};
+el("cancel").onclick = () => {
+  el("revision-form").hidden = true;
+  el("decisions").hidden = false;
+  el("change").focus();
+};
+el("revision-form").onsubmit = event => {
+  event.preventDefault();
+  decide("revise", el("feedback").value);
+};
+el("replacement").onclick = async () => {
+  const {version, id} = currentPlan;
+  const submission = data.submission;
+  if (await confirmAction("Draft a revised plan?",
+    "The planner receives the saved plan, your feedback and any reviewed patch. " + el("usage").textContent,
+    "Draft revision")) {
+    await submit("/runs/" + id + "/revise", {version, submission}, true);
+  }
+};
+refresh();

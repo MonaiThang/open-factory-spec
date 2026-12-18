@@ -201,6 +201,22 @@ pub(super) fn has_attempt(db: &Connection, id: Uuid) -> Result<bool> {
 }
 
 impl Store {
+    pub fn can_request_revision(&self, plan: &Plan) -> Result<bool> {
+        if !plan.workflow || plan.state != "revision_requested" {
+            return Ok(false);
+        }
+        if !has_table(&self.db, "revision_attempts")? {
+            return Ok(true);
+        }
+        self.db
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM revision_attempts WHERE run_id=? AND revision=?)",
+                params![plan.id.to_string(), plan.revision],
+                |row| row.get(0),
+            )
+            .context("Cannot check revision planning history.")
+    }
+
     pub fn begin_revision(&mut self, plan: &Plan, tree: &Prepared) -> Result<Revision> {
         let tx = self
             .db

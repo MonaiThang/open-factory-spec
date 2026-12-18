@@ -41,9 +41,34 @@ pub fn run(
         settings.profile == Profile::Enterprise || research.is_none(),
         "Experiments cannot include internal research."
     );
+    request_plan_with_research(
+        settings,
+        checkout,
+        || store::read_document(request).context("Check the private request file."),
+        research,
+        |_| {},
+    )
+}
+
+pub fn request_plan(
+    settings: &Settings,
+    checkout: &Path,
+    bytes: Vec<u8>,
+    on_start: impl FnOnce(Uuid),
+) -> Result<String> {
+    request_plan_with_research(settings, checkout, || Ok(bytes), None, on_start)
+}
+
+fn request_plan_with_research(
+    settings: &Settings,
+    checkout: &Path,
+    request: impl FnOnce() -> Result<Vec<u8>>,
+    research: Option<Uuid>,
+    on_start: impl FnOnce(Uuid),
+) -> Result<String> {
     let planner = Planner::new(settings)?;
     let target = settings.target(checkout)?;
-    let mut bytes = store::read_document(request).context("Check the private request file.")?;
+    let mut bytes = request()?;
     let mut text = store::display_text(&bytes).context(
         "Supply a non-empty UTF-8 request of at most 64 KiB without control characters.",
     )?;
@@ -56,6 +81,7 @@ pub fn run(
     }
     let mut store = Store::open(settings, false)?;
     let id = store.begin_planning(&target, &bytes)?;
+    on_start(id);
     worktree::for_planning(id, &target)
         .and_then(|tree| {
             planner.draft(

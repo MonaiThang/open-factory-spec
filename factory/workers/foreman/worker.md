@@ -11,9 +11,11 @@ Keep the profile fixed for the run. Give each worker only its stage inputs
 and approved capabilities. Use Australian English in reports. Keep private
 configuration, credentials and run records outside source control.
 
-Accept decisions only from the human at the terminal. Bind each decision
-to the run, stage attempt and exact plan or reviewed result. A revision
-requires a new decision. A stopped run cannot dispatch more work.
+Accept plan decisions only from the human in the private local dashboard
+or at the terminal.
+Accept all other decisions only from the human at the terminal.
+Bind each decision to the run, stage attempt and exact plan or reviewed result.
+A revision requires a new decision. A stopped run cannot dispatch more work.
 Approval covers one step. It grants no permission to push, merge, deploy
 or send messages.
 

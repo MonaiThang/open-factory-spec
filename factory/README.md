@@ -1,8 +1,9 @@
 # Monai's personal software factory
 
 [Set up a machine](SETUP.md) to register checkouts and verify the coding
-tools. The [Rust runner](runner/src/main.rs) records plans and terminal
-decisions in SQLite. You can supply a plan yourself,
+tools. The [Rust runner](runner/src/main.rs) records plans and human
+decisions in SQLite. You can [assign a task in the local dashboard](#assign-a-task-in-the-local-dashboard),
+supply a plan yourself,
 [request an enterprise plan](#draft-an-enterprise-plan) or
 [run a personal experiment](#run-a-personal-experiment).
 `research`, `plan`, `revise RUN-ID --agent`, `implement` and
@@ -15,6 +16,43 @@ Without a PATH installation, substitute its absolute path on Unix or
 [`& $factory` in PowerShell](SETUP.md#run-the-command-on-windows).
 From this repository root you can also substitute
 `cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml --`.
+
+## Assign a task in the local dashboard
+
+After [setup](SETUP.md#6-verify-the-setup) and `factory init`, run
+`factory dashboard` from a private terminal. To try the current checkout
+without replacing your installed command, run this from the repository root.
+
+```sh
+cargo run --quiet --locked --manifest-path factory/runner/Cargo.toml -- dashboard
+```
+
+Open the complete link printed in the terminal. Keep it private. Anyone
+on this machine with the link can read plans, request live drafts and
+record plan decisions while the server runs. The server listens on
+`127.0.0.1` and generates a fresh link each time. Keep the terminal open.
+Restart the dashboard after changing settings or registered checkouts.
+
+1. Search for a registered repository. Describe one task and any acceptance
+   criteria. Omit credentials. The combined request must fit within 64 KiB.
+2. Select **Draft plan** and check the repository and tools before confirming.
+   This uses the same [enterprise](#draft-an-enterprise-plan) or
+   [experiment](#run-a-personal-experiment) planner as the CLI. The agent
+   can read the checkout. Enterprise planning may use credits.
+3. Read the saved plan, checkout and base commit. **Approve plan** records
+   your decision for this revision and pauses. **Request changes** saves
+   feedback. Select **Draft revision** separately for another agent call.
+   **Stop run** closes the run.
+4. Reopen a plan from **Plan history**. The status refers to the plan.
+   For an approved workflow, continue with [prepare](#prepare-an-approved-workflow)
+   and subsequent steps in the terminal. Change approval and delivery stay
+   in the terminal.
+
+Closing a tab leaves planning running. Reopen the private link to check
+progress. Wait for planning to finish before pressing Ctrl+C to stop the
+server. After an interruption, check `factory status` before resubmitting.
+An attempt with no saved plan may still be running. A failed revision may
+need a [manual replacement](#request-a-revised-plan).
 
 ## Review a plan locally
 
@@ -231,7 +269,7 @@ The staged diff stays available even if you request another revision of
 the replacement plan.
 It reads the same detached checkout at the original base. A manual
 `start --workflow` creates its checkout on first use. The replacement
-always needs a fresh terminal decision.
+always needs a fresh decision in the dashboard or terminal.
 
 Each feedback request allows one agent attempt, including any fallback.
 If it fails or is interrupted, check `status RUN-ID`, wait for the tool to
@@ -633,7 +671,7 @@ Run the executable with `--help` for all commands. Before live use,
 ## Agent workflow
 
 [The blueprint](factory.yaml) describes the workflow from intake to local
-handoff. The runner pauses at each terminal decision. Run the next
+handoff. The runner pauses at each human decision. Run the next
 command explicitly to authorise a worker or a set of checks.
 
 Each run covers one reviewable change or one internal research question.

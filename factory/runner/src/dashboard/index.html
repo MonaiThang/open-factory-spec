@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open Factory</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="currentColor"/>
+        <path d="M6 23V12l6-4v7l7-5v7l7-5v11z" fill="white"/>
+        <path d="M10 20h3m2 0h3m2 0h3" stroke="currentColor" stroke-width="2"/>
+      </svg>Open Factory
+    </div>
+    <div class="session"><span id="connection" role="status">Connecting</span><span id="profile"></span></div>
+  </header>
+  <div class="layout">
+    <aside>
+      <button id="new" class="primary" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>New task
+      </button>
+      <div class="history-heading">
+        <h2>Plan history</h2>
+        <button id="refresh" aria-label="Refresh plan history" title="Refresh plan history">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 9a6 6 0 1 0-1 5M16 4v5h-5"/></svg>
+        </button>
+      </div>
+      <nav id="runs" aria-label="Plan history"></nav>
+    </aside>
+    <main>
+      <div id="error" role="alert" hidden></div>
+      <div id="job" role="status" hidden></div>
+      <form id="assignment" hidden autocomplete="off">
+        <h1>Assign a task</h1>
+        <p class="intro">Describe one change. You’ll review the plan before any code is written.</p>
+        <div class="field">
+          <label for="repository">Repository</label>
+          <div class="picker">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.75"/><path d="m13 13 4 4"/></svg>
+            <input type="search" id="repository" role="combobox" aria-autocomplete="list"
+              aria-expanded="false" aria-controls="choices" required placeholder="Search registered repositories" spellcheck="false">
+            <div id="choices" role="listbox" aria-label="Registered repositories" hidden></div>
+          </div>
+          <p id="registry" class="hint"></p>
+        </div>
+        <div class="field">
+          <label for="task">Task</label>
+          <textarea id="task" rows="5" required placeholder="What should change and why? Include any relevant context or constraints."></textarea>
+        </div>
+        <div class="field">
+          <label for="criteria">Acceptance criteria <span>Optional</span></label>
+          <textarea id="criteria" rows="3" placeholder="How will you know the change works?"></textarea>
+        </div>
+        <div class="actions">
+          <p id="usage" class="hint"></p>
+          <button id="draft" class="primary" type="submit">Draft plan
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10h13m-5-5 5 5-5 5"/></svg>
+          </button>
+        </div>
+      </form>
+      <section id="waiting" hidden>
+        <h1 id="waiting-title">Preparing the plan</h1>
+        <p class="intro" id="waiting-text"></p>
+        <code id="waiting-id"></code>
+      </section>
+      <article id="review" hidden>
+        <div class="title-row"><h1>Plan review</h1><span class="badge" id="status"></span></div>
+        <p id="summary"></p>
+        <details open>
+          <summary>Review details</summary>
+          <dl>
+            <dt>Checkout</dt><dd id="checkout"></dd>
+            <dt>Base commit</dt><dd id="base"></dd>
+            <dt>Plan SHA-256</dt><dd id="digest"></dd>
+            <dt>Run ID</dt><dd id="run"></dd>
+          </dl>
+        </details>
+        <h2 id="revision"></h2>
+        <pre id="plan"></pre>
+        <section id="previous" hidden><h2>Your feedback</h2><pre id="notes"></pre></section>
+        <p id="outcome"></p>
+        <div id="decisions" class="actions">
+          <button id="stop">Stop run</button>
+          <div class="group">
+            <button id="change">Request changes</button>
+            <button id="replacement" class="primary">Draft revision</button>
+            <button id="approve" class="primary">Approve plan</button>
+          </div>
+        </div>
+        <form id="revision-form" hidden autocomplete="off">
+          <label for="feedback">What needs to change?</label>
+          <textarea id="feedback" rows="4" required></textarea>
+          <p class="hint">Save your feedback first. You can request a new draft separately.</p>
+          <div class="group"><button type="button" id="cancel">Cancel</button><button class="primary">Save feedback</button></div>
+        </form>
+        <div id="handoff" hidden>
+          <h2>Continue in your terminal</h2>
+          <p class="hint">Check the current workflow before starting another step.</p>
+          <code id="command"></code>
+        </div>
+      </article>
+    </main>
+  </div>
+  <dialog id="confirm" aria-labelledby="question" aria-describedby="explanation">
+    <h2 id="question"></h2>
+    <p id="explanation"></p>
+    <div class="group"><button id="back" autofocus>Cancel</button><button id="proceed" class="primary"></button></div>
+  </dialog>
+</body>
+</html>

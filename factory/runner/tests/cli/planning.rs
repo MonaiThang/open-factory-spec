@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "planning/dashboard.rs"]
+mod dashboard;
+
 #[path = "planning/claude.rs"]
 mod claude;
 

@@ -1,0 +1,117 @@
+:root {
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #192721;
+  --muted: #5c6b65;
+  --line: #dfe6e2;
+  --soft: #f6f8f7;
+  --teal: #006955;
+  --tint: #e1f3ec;
+  --red: #ac332a;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, p, pre, dl, dd { margin: 0 }
+h1 { font-size: 1.85rem; letter-spacing: -.035em; line-height: 1.2 }
+h2 { font-size: 1.06rem; letter-spacing: -.015em }
+header, .brand, .session, .title-row, .history-heading, .actions, .group { display: flex; align-items: center; gap: 10px }
+header, .history-heading, .title-row, .actions { justify-content: space-between }
+header { min-height: 68px; border-bottom: 1px solid var(--line); padding: 0 28px }
+.brand { font-size: 18px; letter-spacing: -.035em; font-weight: 650 }
+.brand svg { color: var(--teal) }
+.session { font-size: 13px; color: var(--muted); gap: 18px }
+#connection::before, .badge::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: currentColor; margin-right: 7px }
+.connected::before { color: #16815c }
+#profile:not(:empty) { text-transform: capitalize; border-left: 1px solid var(--line); padding-left: 18px; font-weight: 550 }
+.layout { display: grid; grid-template-columns: clamp(252px, 24vw, 318px) minmax(0, 1fr); min-height: calc(100dvh - 68px) }
+aside { background: var(--soft); border-right: 1px solid var(--line); padding: 26px 18px; min-width: 0 }
+main { padding: clamp(32px, 4.4vw, 68px) 6%; min-width: 0 }
+main > * { max-width: 720px; margin-inline: auto }
+button, input, textarea { font: inherit; color: inherit; background: white; border: 1px solid #cbd5d0; border-radius: 9px; min-width: 0 }
+button { font-weight: 550; font-size: 14px; min-height: 42px; padding: 8px 16px; cursor: pointer; display: inline-flex; justify-content: center; align-items: center; gap: 9px }
+button:hover { background: var(--soft); border-color: #95a7a0 }
+button:disabled { cursor: default; opacity: .54 }
+button.primary { color: white; background: var(--teal); border-color: transparent }
+button.primary:hover:not(:disabled) { background: #005644 }
+button svg, .picker svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
+:focus-visible { outline: 3px solid #70bdab; outline-offset: 2px }
+#new { width: 100% }
+.history-heading { margin: 28px 5px 12px }
+.history-heading h2 { color: var(--muted); font-size: 12px; letter-spacing: .07em; text-transform: uppercase }
+#refresh { min-height: 30px; width: 30px; padding: 0; color: var(--muted); background: transparent; border: none }
+#refresh:hover, .run:hover { background: #e9eeeb }
+#runs:empty::before { content: "No plans yet"; color: var(--muted); font-size: 14px; display: block; padding: 6px }
+.run { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; padding: 13px 12px; text-align: left; gap: 5px; margin-bottom: 5px; background: transparent; border-color: transparent }
+.run[aria-current="true"] { background: white; border-color: #c9d8d1; box-shadow: 0 1px 3px #0e3a2510 }
+.run strong { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600 }
+.run small { font-size: 12px; color: var(--muted); font-weight: 400; grid-column: 1 / -1 }
+.run time { font-size: 12px; font-weight: 400; color: var(--muted) }
+.badge { font-size: 12px; font-weight: 550; color: var(--muted); width: fit-content }
+#status { border-radius: 16px; background: var(--soft); padding: 5px 11px }
+.badge[data-state=pending] { color: #94600c }
+.badge[data-state=approved] { color: var(--teal) }
+.badge[data-state=revision_requested], .badge[data-state=planning] { color: #325eb1 }
+.intro { color: var(--muted); margin-top: 8px; margin-bottom: 32px }
+.field { margin-bottom: 24px }
+label { display: block; font-weight: 600; font-size: 14px; margin-bottom: 8px }
+label span { font-weight: 400; color: var(--muted); margin-left: 5px; font-size: 13px }
+input, textarea { padding: 12px 14px; width: 100%; display: block; box-shadow: 0 1px 2px #11271e08 }
+textarea { resize: vertical; min-height: 100px }
+input::placeholder, textarea::placeholder { color: #6d7b75; opacity: 1 }
+.picker { position: relative }
+.picker svg { position: absolute; left: 14px; top: 15px; color: var(--muted) }
+input[type=search] { padding-left: 42px; appearance: none }
+#choices { position: absolute; top: calc(100% + 6px); width: 100%; max-height: 244px; overflow: auto; background: white; box-shadow: 0 10px 24px #142b2220; border: 1px solid var(--line); border-radius: 9px; padding: 5px; z-index: 1 }
+#choices > div { padding: 10px 12px; font-size: 14px; overflow-wrap: anywhere; border-radius: 5px }
+[role=option] { cursor: pointer }
+[role=option]:hover, [aria-selected=true] { background: var(--tint) }
+.hint { font-size: 13px; color: var(--muted); margin-top: 7px }
+.actions, .title-row, .group { flex-wrap: wrap }
+.actions { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 28px; gap: 16px }
+.actions .hint { margin: 0; flex: 1 1 240px; max-width: 450px }
+.group { justify-content: flex-end }
+#summary { margin: 10px 0 20px; overflow-wrap: anywhere }
+details { font-size: 13px; margin-bottom: 26px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 13px 16px }
+summary { cursor: pointer; font-weight: 550 }
+dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 18px; margin-top: 12px; color: var(--muted) }
+dd, code { font: 12px/1.55 ui-monospace, monospace; overflow-wrap: anywhere }
+pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: 12px 0 24px }
+#stop { color: var(--red) }
+#outcome { color: var(--muted); font-size: 14px }
+#revision-form, #handoff { margin-top: 24px }
+#revision-form .group { margin-top: 15px }
+code { display: block; padding: 12px; border-radius: 8px; background: var(--soft); margin-top: 12px }
+#job, #error { padding: 12px 16px; border-radius: 9px; font-size: 14px; margin-bottom: 20px; overflow-wrap: anywhere }
+#job { background: var(--tint); color: #145644 }
+#error, #job.failure { background: #fff1ed; color: #932a21 }
+dialog { max-width: min(440px, 92vw); padding: 26px; border: none; border-radius: 16px; color: inherit; box-shadow: 0 24px 80px #112a2833 }
+dialog::backdrop { background: #13262255 }
+dialog p { margin: 12px 0 24px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere }
+#proceed.danger { background: var(--red) }
+@media (min-width: 761px) and (max-height: 810px) {
+  main { padding-block: 28px }
+  .intro, .field { margin-bottom: 18px }
+  .actions { margin-top: 20px; padding-top: 16px }
+  #task { height: 116px }
+  #criteria { height: 86px; min-height: 76px }
+}
+@media (max-width: 760px) {
+  header { padding: 0 18px; min-height: 60px }
+  .layout { display: flex; flex-direction: column; min-height: auto }
+  main { order: -1; padding: 30px 20px }
+  aside { border: none; border-top: 1px solid var(--line); padding: 22px 20px }
+  .history-heading { margin-top: 18px }
+  .session { gap: 8px }
+  #profile:not(:empty) { padding-left: 8px }
+  input, textarea { font-size: 16px }
+  .actions { align-items: stretch }
+  .actions > *, .actions .group button, #refresh { min-height: 44px }
+  .actions > *, .actions .group button { flex: 1 1 auto }
+  .actions .hint { min-height: auto; flex-basis: 100% }
+  dl { display: block }
+  dd { margin-bottom: 10px }
+}
+@media (max-width: 450px) {
+  #profile:not(:empty) { border-left: 0; padding: 0 }
+  .session { flex-direction: column; gap: 0; align-items: end; font-size: 12px }
+  h1 { font-size: 1.6rem }
+}

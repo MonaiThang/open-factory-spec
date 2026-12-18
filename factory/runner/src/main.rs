@@ -3,6 +3,7 @@
 mod change_review;
 mod checkout;
 mod checks;
+mod dashboard;
 mod delivery;
 mod experiment;
 mod failover;
@@ -41,6 +42,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start the private local dashboard for assigning tasks and reviewing plans.
+    Dashboard,
     /// Check the registered repositories and initialise private SQLite state.
     Init,
     /// Search internal sources with Rovo Dev. May consume credits.
@@ -63,7 +66,7 @@ enum Command {
     /// Request a plan with the active profile's approved tools.
     Plan {
         checkout: PathBuf,
-        /// Private request file outside Git. The resulting plan requires terminal review.
+        /// Private request file outside Git. Review the plan in the dashboard or terminal.
         #[arg(long)]
         request: PathBuf,
         /// Include the cited findings from an earlier enterprise search.
@@ -139,6 +142,7 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<()> {
     let settings = Settings::load()?;
     let confirmation = match command {
+        Command::Dashboard => return dashboard::serve(settings),
         Command::Init => {
             let count = settings.verify_all()?;
             Store::open(&settings, true)?;
@@ -455,6 +459,16 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
     }
     let decision = ask_decision(&mut io::stdin().lock(), &mut output, true)?;
     drop(output);
+    confirm(&decide_plan(settings, store, &plan, decision)?);
+    Ok(())
+}
+
+fn decide_plan(
+    settings: &Settings,
+    store: &Store,
+    plan: &Plan,
+    decision: Decision,
+) -> Result<String> {
     if !matches!(decision, Decision::Stop) {
         let current = Settings::load()?;
         ensure!(
@@ -463,12 +477,10 @@ fn review(settings: &Settings, store: &mut Store, plan: Plan) -> Result<()> {
         );
         current.verify_target(&plan.target)?;
         if matches!(decision, Decision::Approve) && plan.workflow {
-            worktree::verify_before_approval(store, &plan)?;
+            worktree::verify_before_approval(store, plan)?;
         }
     }
-    let confirmation = store.decide(&plan, decision)?;
-    confirm(&confirmation);
-    Ok(())
+    store.decide(plan, decision)
 }
 
 #[cfg(test)]

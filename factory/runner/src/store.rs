@@ -160,6 +160,15 @@ impl Plan {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct PlanRun {
+    pub id: String,
+    pub repository: String,
+    pub revision: i64,
+    pub state: String,
+    pub created: String,
+}
+
 pub struct Store {
     pub(crate) db: Connection,
     profile: Profile,
@@ -221,6 +230,46 @@ impl Store {
                 .context("Cannot initialise plan storage.")?;
         }
         Ok(Self { db, profile })
+    }
+
+    pub fn plan_runs(&self) -> Result<Vec<PlanRun>> {
+        let (snapshot, _) = self.plan_snapshot()?;
+        let attempts = if has_table(&snapshot, "planning_attempts")? {
+            "UNION ALL SELECT a.run_id, a.repository, 0, 'no_plan', a.started_at
+             FROM planning_attempts a WHERE a.profile=?1
+             AND NOT EXISTS (SELECT 1 FROM plans p WHERE p.run_id=a.run_id AND p.profile=a.profile)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT p.run_id, p.repository, p.revision, p.state,
+                    (SELECT MIN(created_at) FROM plans first
+                     WHERE first.run_id=p.run_id AND first.profile=p.profile) AS created
+             FROM plans p WHERE p.profile=?1 AND p.revision=(
+                 SELECT MAX(revision) FROM plans latest
+                 WHERE latest.run_id=p.run_id AND latest.profile=p.profile)
+             {attempts} ORDER BY created DESC, run_id DESC"
+        );
+        let mut statement = snapshot.prepare(&sql).context("Cannot query plan runs.")?;
+        let rows = statement.query_map([self.profile.name()], |row| {
+            Ok(PlanRun {
+                id: row.get(0)?,
+                repository: row.get(1)?,
+                revision: row.get(2)?,
+                state: row.get(3)?,
+                created: row.get(4)?,
+            })
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            let mut run = row.context("Invalid stored run.")?;
+            let id = Uuid::parse_str(&run.id).context("Invalid stored run ID.")?;
+            if retired(&snapshot, id)? {
+                run.state = "retired".into();
+            }
+            runs.push(run);
+        }
+        Ok(runs)
     }
 
     pub fn start(&mut self, target: &Target, path: &Path, workflow: bool) -> Result<String> {
@@ -751,7 +800,9 @@ impl Store {
             .execute(
                 "UPDATE plans SET state=?, feedback=?, decided_at=CURRENT_TIMESTAMP
              WHERE run_id=? AND revision=? AND profile=? AND state='pending'
-               AND plan=? AND digest=? AND checkout=? AND repository=? AND base=?",
+               AND plan=? AND digest=? AND checkout=? AND repository=? AND base=?
+               AND NOT EXISTS (SELECT 1 FROM plans newer
+                   WHERE newer.run_id=plans.run_id AND newer.revision>plans.revision)",
                 params![
                     state,
                     feedback,

@@ -54,6 +54,7 @@ struct Registration {
     path: PathBuf,
 }
 
+#[derive(PartialEq)]
 pub struct Settings {
     free_models: serde_yaml_ng::Value,
     rovo_billing_cloud_id: serde_yaml_ng::Value,
@@ -315,6 +316,19 @@ impl Settings {
         dunce::canonicalize(program)
             .map(Some)
             .with_context(|| format!("Cannot resolve the {name} executable."))
+    }
+
+    pub fn repositories(&self) -> Vec<String> {
+        let mut repositories: Vec<_> = self.checkouts.values().cloned().collect();
+        repositories.sort();
+        repositories
+    }
+
+    pub fn registered_path(&self, repository: &str) -> Result<&Path> {
+        self.checkouts
+            .iter()
+            .find_map(|(path, name)| (name == repository).then_some(path.as_path()))
+            .context("Unknown repository for the selected profile.")
     }
 
     pub fn verify_all(&self) -> Result<usize> {

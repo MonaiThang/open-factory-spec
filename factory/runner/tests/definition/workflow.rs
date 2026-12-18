@@ -171,7 +171,8 @@ fn each_change_requires_two_human_decisions() {
     assert_contains(
         &foreman(blueprint),
         &[
-            "Accept decisions only from the human at the terminal",
+            "Accept plan decisions only from the human in the private local dashboard",
+            "Accept all other decisions only from the human at the terminal",
             "exact plan or reviewed result",
             "A revision requires a new decision",
             "A stopped run cannot dispatch more work",
