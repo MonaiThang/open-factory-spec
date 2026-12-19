@@ -109,6 +109,7 @@ fn dispatch(
         settings.experiment_executable()?;
         let tool = Tool::OpenCode;
         result.stage = Stage::Reviewing(tool);
+        store.check_experiment_issue(settings, plan.id)?;
         let active = store.advance(plan, tree, before, &result)?;
         live::unchanged(settings, store, plan, tree, &active)?;
         let bytes = store.experiment(

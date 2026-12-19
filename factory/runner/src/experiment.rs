@@ -1,4 +1,5 @@
 use crate::failover::{self, Outcome};
+use crate::issue::Issue;
 use crate::opencode::Dispatch;
 use crate::settings::{Profile, Settings};
 use crate::store::Store;
@@ -8,7 +9,28 @@ use factory::parse_yaml_mapping;
 use rusqlite::{Connection, params};
 use uuid::Uuid;
 
+// Check the current registry before reserving a non-replayable stage. The
+// dashboard's settings may have changed while fetching the ticket.
+pub fn check_issue(settings: &Settings, issue: &Issue) -> Result<()> {
+    let current = Settings::load()?;
+    ensure!(
+        current.profile == Profile::Experiment && current.state == settings.state,
+        "The experiment selection changed."
+    );
+    issue.check_access(&current).map_err(anyhow::Error::msg)
+}
+
 impl Store {
+    pub fn check_experiment_issue(&self, settings: &Settings, id: Uuid) -> Result<()> {
+        // Older reference-only links have no ticket version to verify.
+        if settings.profile == Profile::Experiment
+            && let Some(issue) = self.issue(id)?
+        {
+            check_issue(settings, &issue)?;
+        }
+        Ok(())
+    }
+
     pub fn experiment(
         &self,
         settings: &Settings,
@@ -40,6 +62,8 @@ impl Store {
         );
         let models = settings.free_models()?;
         let program = settings.experiment_executable()?;
+        // The issue and implementation can belong to different personal repositories.
+        let issue = self.issue(key.0)?;
         let check = || -> Result<()> {
             let current = Settings::load()?;
             ensure!(
@@ -49,6 +73,9 @@ impl Store {
                     && current.experiment_executable()? == program,
                 "The experiment selection changed."
             );
+            if let Some(issue) = &issue {
+                issue.check_access(&current).map_err(anyhow::Error::msg)?;
+            }
             verify_stage(&current)
         };
         let result = try_models(&self.db, key, role, &models, |model| {

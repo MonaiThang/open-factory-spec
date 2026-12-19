@@ -432,6 +432,9 @@ async function refresh() {
     if (version !== generation) return;
     data = snapshot;
     el("profile").textContent = data.profile;
+    const personal = data.profile === "experiment";
+    el("issue-label").textContent = personal ? "Personal GitHub issue" : "Jira ticket or GitHub issue";
+    issueInput.placeholder = personal ? "Paste a GitHub issue URL" : "Paste a ticket URL";
     el("usage").textContent = data.profile === "enterprise"
       ? "Codex plans first, with Claude Code as fallback. Planning may use credits."
       : "OpenCode uses verified free models. Use personal repositories and non-work data only.";

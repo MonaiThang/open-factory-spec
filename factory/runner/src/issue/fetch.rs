@@ -6,22 +6,32 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use url::Url;
 
-use super::{Issue, Requirements};
-use crate::settings::{Profile, Settings};
+use super::{FetchError, Issue, Requirements, Tracker};
+use crate::settings::Settings;
 
 const MAX_RESPONSE: u64 = 1024 * 1024;
 
 impl Issue {
-    pub fn fetch(&self, settings: &Settings) -> Result<Requirements> {
-        let url = Url::parse(&self.url).context("Invalid issue URL.")?;
-        let github = url.host_str() == Some("github.com");
-        if !github {
-            ensure!(
-                settings.profile == Profile::Enterprise,
-                "Jira requires the enterprise profile."
-            );
-        }
-        let tool = if github { "gh" } else { "twg" };
+    pub fn fetch(&self, settings: &Settings) -> Result<Requirements, FetchError> {
+        let check = || {
+            if !settings.is_current() {
+                return Err(FetchError::SettingsChanged);
+            }
+            self.check_access(settings).map_err(FetchError::Denied)
+        };
+        check()?;
+        let result = self.read_ticket(settings);
+        // The tracker can take several seconds. Discard the response if access
+        // changed before it could be displayed or used to approve a plan.
+        check()?;
+        result.map_err(FetchError::Tracker)
+    }
+
+    fn read_ticket(&self, settings: &Settings) -> Result<Requirements> {
+        let tool = match self.tracker {
+            Tracker::GitHub { .. } => "gh",
+            Tracker::Jira { .. } => "twg",
+        };
         let program = settings
             .executable(tool)?
             .with_context(|| format!("Install and sign in to {tool} before fetching the issue."))?;
@@ -36,28 +46,35 @@ impl Issue {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(output.try_clone().context("Cannot capture issue output.")?);
-        if github {
-            command.env("GH_PROMPT_DISABLED", "1");
-            let path = url.path().trim_start_matches('/');
-            command.args(["api", "--hostname", "github.com", &format!("repos/{path}")]);
-        } else {
-            command.env("TWG_AGENT_DEFAULTS", "1");
-            command.args([
-                "jira",
-                "workitem",
-                "get",
-                &self.label,
-                "--site",
-                url.host_str().context("Invalid Jira host.")?,
-                "--fields",
-                "summary,description",
-                "--output",
-                "json",
-                "--output-summary",
-                "none",
-                "--timeout-ms",
-                "15000",
-            ]);
+        match &self.tracker {
+            Tracker::GitHub { repository, number } => {
+                command.env("GH_PROMPT_DISABLED", "1");
+                command.args([
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    &format!("repos/{repository}/issues/{number}"),
+                ]);
+            }
+            Tracker::Jira { host } => {
+                command.env("TWG_AGENT_DEFAULTS", "1");
+                command.args([
+                    "jira",
+                    "workitem",
+                    "get",
+                    &self.label,
+                    "--site",
+                    host,
+                    "--fields",
+                    "summary,description",
+                    "--output",
+                    "json",
+                    "--output-summary",
+                    "none",
+                    "--timeout-ms",
+                    "15000",
+                ]);
+            }
         }
         let child = command
             .spawn()
@@ -73,17 +90,17 @@ impl Issue {
             "Issue response is too large."
         );
         let value: Value = serde_json::from_slice(&bytes).context("Invalid issue response.")?;
-        let (title, description) = if github {
-            parse_github(self, &value)?
-        } else {
-            parse_jira(self, &value)?
+        let (title, description) = match self.tracker {
+            Tracker::GitHub { .. } => parse_github(self, &value)?,
+            Tracker::Jira { .. } => parse_jira(self, &value)?,
         };
         Requirements::new(self.clone(), title, description)
     }
 }
 
 fn matches_issue(expected: &Issue, value: &str) -> bool {
-    Issue::parse(value).is_some_and(|actual| actual.url.eq_ignore_ascii_case(&expected.url))
+    Issue::parse(value)
+        .is_some_and(|actual| actual.identity().eq_ignore_ascii_case(&expected.identity()))
 }
 
 fn parse_github(issue: &Issue, value: &Value) -> Result<(String, String)> {
@@ -121,10 +138,11 @@ fn jira_field<'a>(data: &'a Value, name: &str) -> Result<&'a Value> {
 }
 
 fn parse_jira(issue: &Issue, value: &Value) -> Result<(String, String)> {
-    let data = value
-        .get("data")
-        .filter(|data| data.is_object())
-        .context("Invalid Jira response.")?;
+    let data = match value.get("data") {
+        Some(item @ Value::Object(_)) => item,
+        Some(Value::Array(items)) if items.len() == 1 => &items[0],
+        _ => bail!("Expected a single Jira issue."),
+    };
     ensure!(
         data.get("key")
             .and_then(Value::as_str)

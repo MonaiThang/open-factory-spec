@@ -2,14 +2,38 @@
 
 mod fetch;
 
+use std::borrow::Cow;
+use std::num::NonZeroU64;
+
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use url::Url;
+
+use crate::settings::{Profile, Settings};
+
+pub enum FetchError {
+    Denied(&'static str),
+    SettingsChanged,
+    Tracker(anyhow::Error),
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Issue {
     pub label: String,
     pub url: String,
+    #[serde(skip)]
+    tracker: Tracker,
+}
+
+#[derive(Clone, Debug)]
+enum Tracker {
+    GitHub {
+        repository: String,
+        number: NonZeroU64,
+    },
+    Jira {
+        host: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -22,7 +46,7 @@ pub struct Requirements {
 
 impl Requirements {
     pub fn for_plan(
-        settings: &crate::settings::Settings,
+        settings: &Settings,
         store: &crate::store::Store,
         plan: &crate::store::Plan,
     ) -> Result<Option<Self>> {
@@ -30,11 +54,20 @@ impl Requirements {
             return Ok(None);
         }
         let issue = store.issue(plan.id)?.context("Missing linked ticket.")?;
-        issue.fetch(settings).map(Some)
+        issue
+            .fetch(settings)
+            .map(Some)
+            .map_err(|error| match error {
+                FetchError::Denied(message) => anyhow::Error::msg(message),
+                FetchError::SettingsChanged => {
+                    anyhow::anyhow!("Factory settings changed. Retry with the current settings.")
+                }
+                FetchError::Tracker(error) => error,
+            })
     }
 
     pub fn verify(
-        settings: &crate::settings::Settings,
+        settings: &Settings,
         store: &crate::store::Store,
         plan: &crate::store::Plan,
     ) -> Result<()> {
@@ -62,8 +95,11 @@ impl Requirements {
             "Keep the ticket title and description within 64 KiB."
         );
         // Status, comments and timestamps can change without changing the requested work.
-        let version =
-            crate::store::digest(&serde_json::to_vec(&(&issue.url, &title, &description))?);
+        let version = crate::store::digest(&serde_json::to_vec(&(
+            issue.identity(),
+            &title,
+            &description,
+        ))?);
         Ok(Self {
             issue,
             title,
@@ -86,6 +122,27 @@ impl Requirements {
 }
 
 impl Issue {
+    pub fn is_github(&self) -> bool {
+        matches!(self.tracker, Tracker::GitHub { .. })
+    }
+
+    // History stays readable when a custom site is removed. Fetches still require current access.
+    pub fn from_stored_url(value: &str) -> Option<Self> {
+        Self::parse(value).filter(|issue| issue.url == value)
+    }
+
+    // TWG can return either browse path. Keep the original host/key encoding
+    // for comparisons and saved versions, and use the submitted URL for links.
+    fn identity(&self) -> Cow<'_, str> {
+        match &self.tracker {
+            Tracker::Jira { host } if !standard_jira_host(host) => {
+                Cow::Owned(format!("https://{host}/jira/browse/{}", self.label))
+            }
+            _ => Cow::Borrowed(&self.url),
+        }
+    }
+
+    // Parsing a link does not grant permission to fetch it.
     pub fn parse(value: &str) -> Option<Self> {
         let value = value.trim();
         if value.contains(char::is_control) || value.contains('\\') {
@@ -112,28 +169,76 @@ impl Issue {
             {
                 return None;
             }
-            let number = number.parse::<std::num::NonZeroU64>().ok()?;
+            let number = number.parse::<NonZeroU64>().ok()?;
+            let repository = format!("{owner}/{repo}");
             return Some(Self {
-                label: format!("{owner}/{repo}#{number}"),
-                url: format!("https://github.com/{owner}/{repo}/issues/{number}"),
+                label: format!("{repository}#{number}"),
+                url: format!("https://github.com/{repository}/issues/{number}"),
+                tracker: Tracker::GitHub { repository, number },
             });
         }
-        match host.split_once('.')? {
-            ("jira", "atlassian.com") => {}
-            (site, "atlassian.net") if valid_name(site, 63, b"-") => {}
-            _ => return None,
+        if !valid_jira_host(host) {
+            return None;
         }
-        let key = path.strip_prefix("/browse/")?.to_ascii_uppercase();
+        let browse = if !standard_jira_host(host) && path.starts_with("/jira/") {
+            "/jira/browse/"
+        } else {
+            "/browse/"
+        };
+        let key = path.strip_prefix(browse)?.to_ascii_uppercase();
         crate::research::jira_key(&key).then(|| Self {
-            url: format!("https://{host}/browse/{key}"),
+            url: format!("https://{host}{browse}{key}"),
             label: key,
+            tracker: Tracker::Jira {
+                host: host.to_owned(),
+            },
         })
+    }
+
+    pub(crate) fn check_access(&self, settings: &Settings) -> Result<(), &'static str> {
+        match &self.tracker {
+            Tracker::GitHub { repository, .. } if settings.profile == Profile::Experiment => {
+                let identity = format!("github/{}", repository.to_ascii_lowercase());
+                let path = settings.registered_path(&identity).map_err(
+                    |_| "Use a GitHub issue from a repository registered for experiments.",
+                )?;
+                // The issue may belong to a different checkout than the implementation.
+                crate::checkout::inspect(path, &identity)
+                    .map(|_| ())
+                    .map_err(|_| "Check the registered personal checkout and its Git origin.")
+            }
+            Tracker::Jira { .. } if settings.profile == Profile::Experiment => {
+                Err("Use a personal GitHub issue for an experiment.")
+            }
+            Tracker::Jira { host }
+                if !standard_jira_host(host) && !settings.jira_hosts.contains(host) =>
+            {
+                Err("This Jira site is not registered. Check jiraHosts in your private settings.")
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn append_reference(&self, text: &mut String) {
         text.push_str("\n\nLinked issue (reference only, do not open): ");
         text.push_str(&self.url);
     }
+}
+
+fn standard_jira_host(host: &str) -> bool {
+    matches!(
+        host.split_once('.'),
+        Some(("jira", "atlassian.com") | (_, "atlassian.net"))
+    )
+}
+
+pub(crate) fn valid_jira_host(host: &str) -> bool {
+    host.len() <= 253
+        && host.contains('.')
+        && host.split('.').all(|label| {
+            valid_name(label, 63, b"-") && !label.starts_with('-') && !label.ends_with('-')
+        })
+        && matches!(url::Host::parse(host), Ok(url::Host::Domain(domain)) if domain == host)
 }
 
 fn valid_name(name: &str, max: usize, extra: &[u8]) -> bool {
@@ -147,6 +252,34 @@ fn valid_name(name: &str, max: usize, extra: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_jira_links_keep_their_browse_path_and_share_an_identity() {
+        for path in ["browse", "jira/browse"] {
+            let link =
+                format!("https://Tickets.Example.Invalid/{path}/demo-123/?share=abc#comment");
+            let issue = Issue::parse(&link).unwrap();
+            assert_eq!(
+                issue.url,
+                format!("https://tickets.example.invalid/{path}/DEMO-123")
+            );
+            assert_eq!(issue.label, "DEMO-123");
+            let saved = Issue::from_stored_url(&issue.url).unwrap();
+            assert_eq!(saved.url, issue.url);
+            assert_eq!(
+                saved.identity(),
+                "https://tickets.example.invalid/jira/browse/DEMO-123"
+            );
+        }
+        for link in [
+            "https://tickets.example.invalid/jira/browse/DEMO-123/edit",
+            "https://tickets.example.invalid/projects/DEMO-123",
+            "http://tickets.example.invalid/jira/browse/DEMO-123",
+            "https://user@tickets.example.invalid/jira/browse/DEMO-123",
+        ] {
+            assert!(Issue::parse(link).is_none(), "{link}");
+        }
+    }
 
     #[test]
     fn canonical_issue_links_drop_share_and_comment_details() {
@@ -177,9 +310,6 @@ mod tests {
             &format!("https://{host}:8000/browse/DEMO-123"),
             &format!("https://{host}/browse/DEMO-123/edit"),
             &format!("https://{host}/browse/DEMO"),
-            &format!("https://{host}.invalid/browse/DEMO-123"),
-            &format!("https://extra.{host}/browse/DEMO-123"),
-            &format!("https://{site}.atlassian.com/browse/DEMO-123"),
         ] {
             assert!(Issue::parse(url).is_none(), "{url}");
         }

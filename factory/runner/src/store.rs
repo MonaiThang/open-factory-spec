@@ -240,7 +240,7 @@ fn linked_issue(db: &Connection, profile: Profile, id: Uuid) -> Result<Option<Is
         )
         .optional()
         .context("Cannot read the linked issue.")?;
-    link.map(|url| Issue::parse(&url).context("Invalid stored issue link."))
+    link.map(|url| Issue::from_stored_url(&url).context("Invalid stored issue link."))
         .transpose()
 }
 

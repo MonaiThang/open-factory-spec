@@ -1052,6 +1052,33 @@ fn init_requires_lists_for_both_profiles_before_creating_state() {
 }
 
 #[test]
+fn init_explains_invalid_jira_hosts_without_printing_private_values() {
+    let fixture = Fixture::new();
+    let settings = fixture.config.join("settings.yaml");
+    for hosts in [
+        "[https://private.example.invalid]",
+        "private.example.invalid",
+        "[{host: private.example.invalid}]",
+        "null",
+        "",
+    ] {
+        fixture.write_private(
+            &settings,
+            format!("profile: enterprise\njiraHosts: {hosts}\n"),
+        );
+        let error = fixture.init_error();
+        assert!(
+            error.contains("jiraHosts") && error.contains("settings.yaml"),
+            "{error}"
+        );
+        assert!(!error.contains("private.example.invalid"));
+        assert!(!fixture.state.exists());
+    }
+    fixture.write_private(&settings, "profile: enterprise\njiraHosts: []\n");
+    fixture.init();
+}
+
+#[test]
 fn init_rejects_unknown_profile_duplicate_keys_and_cross_profile_reuse() {
     let fixture = Fixture::new();
     fixture.set_profile("unknown");

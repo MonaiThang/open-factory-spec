@@ -84,6 +84,11 @@ fn start(
     let planner = Planner::new(settings)?;
     let target = settings.target(checkout)?;
     let mut store = Store::open(settings, false)?;
+    if settings.profile == Profile::Experiment
+        && let Some(ticket) = ticket
+    {
+        crate::experiment::check_issue(settings, &ticket.issue)?;
+    }
     let id = store.begin_planning(&target, bytes, ticket)?;
     on_start(id);
     worktree::for_planning(id, &target)
@@ -111,6 +116,7 @@ pub fn revise(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<Str
     plan.text()?;
     let ticket = Requirements::for_plan(settings, store, plan)?;
     let tree = worktree::for_revision(settings, store, plan)?;
+    store.check_experiment_issue(settings, plan.id)?;
     let revision = store.begin_revision(plan, &tree, ticket.as_ref())?;
     planner.draft(
         store,

@@ -480,6 +480,10 @@ fn decide_plan(
         if matches!(decision, Decision::Approve) && plan.workflow {
             issue::Requirements::verify(&current, store, plan)?;
             worktree::verify_before_approval(store, plan)?;
+            ensure!(
+                current.is_current(),
+                "Factory settings changed. No decision recorded."
+            );
         }
     }
     store.decide(plan, decision)

@@ -24,12 +24,12 @@ function element(tag = "") {
   };
 }
 
-async function dashboard({ decisionStatus = 400, onDecision, clipboard } = {}) {
+async function dashboard({ profile = "enterprise", decisionStatus = 400, onDecision, clipboard } = {}) {
   const ui = Object.fromEntries(Array.from(html.matchAll(/\bid="([^"]+)"/g), ([, id]) => [id, element()]));
   const runs = ["one", "two"].map(id => ({
     id, repository, version: id, digest: "digest-" + id, state: "pending", revision: 1, created: "2026-01-01 00:00:00",
   }));
-  const snapshot = { repositories: [repository], runs, busy: false };
+  const snapshot = { profile, repositories: [repository], runs, busy: false };
   const timers = new Set();
   const responses = new Map([
     ["/api", snapshot],
@@ -80,6 +80,14 @@ function type(field, text) {
   field.value = text;
   field.oninput();
 }
+
+test("the ticket field only offers trackers available to the current profile", async () => {
+  const enterprise = await dashboard();
+  assert.equal(enterprise.ui["issue-label"].textContent, "Jira ticket or GitHub issue");
+  const personal = await dashboard({ profile: "experiment" });
+  assert.equal(personal.ui["issue-label"].textContent, "Personal GitHub issue");
+  assert.equal(personal.ui.issue.placeholder, "Paste a GitHub issue URL");
+});
 
 test("drafting requires both a fetched ticket and a registered repository", async () => {
   const { ui } = await dashboard();

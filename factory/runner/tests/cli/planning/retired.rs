@@ -152,35 +152,7 @@ fn retired_live_attempt_is_preserved_without_decoding_or_retrying_it() {
     save_legacy_selection(&db, id);
     // The old provider tag cannot be decoded by the current live runner.
     let body = r#"{"tool":"grok-build","fallback":null,"stage":"Implementing","patch":"","evidence":[],"review":null}"#;
-    let record = db
-        .query_row(
-            "SELECT p.digest, p.decided_at, p.checkout, p.repository, p.base, w.path, w.git_dir
-             FROM plans p JOIN worktrees w USING (run_id, revision) WHERE run_id=?",
-            [id],
-            |row| {
-                let field = |i: usize| row.get::<_, String>(i);
-                Ok(json!([
-                    "",
-                    "enterprise",
-                    id,
-                    1,
-                    [field(0)?, field(1)?],
-                    field(2)?,
-                    field(3)?,
-                    field(4)?,
-                    field(5)?,
-                    field(6)?,
-                    body
-                ]))
-            },
-        )
-        .unwrap();
-    let hash = format!("{:x}", Sha256::digest(record.to_string()));
-    db.execute(
-        "INSERT INTO live_changes (run_id, revision, body, sha256) VALUES (?, 1, ?, ?)",
-        params![id, body, hash],
-    )
-    .unwrap();
+    let hash = save_first_live_change(&db, id, body);
 
     for output in [fixture.status(None), fixture.cli(["resume", id])] {
         assert!(output.status.success(), "{}", text(&output.stderr));

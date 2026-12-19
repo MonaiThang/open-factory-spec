@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::issue::{Issue, Requirements};
-use crate::settings::Settings;
+use crate::issue::{FetchError, Issue, Requirements};
+use crate::settings::{Profile, Settings};
 use crate::store::{self, Decision, Plan, Store};
 use crate::{decide_plan, live, planning, worktree};
 
@@ -160,6 +160,10 @@ impl IntoResponse for Problem {
 }
 
 type Api<T> = Result<T, Problem>;
+const SETTINGS_CHANGED: Problem = Problem(
+    StatusCode::PRECONDITION_FAILED,
+    "Factory settings changed. Restart the dashboard.",
+);
 const STALE: Problem = Problem(
     StatusCode::CONFLICT,
     "This plan has changed. Reopen it before deciding.",
@@ -175,11 +179,8 @@ async fn with_store<T: Send + 'static>(
     action: impl FnOnce(Session, Store) -> Api<T> + Send + 'static,
 ) -> Api<T> {
     tokio::task::spawn_blocking(move || {
-        if Settings::load().ok().as_ref() != Some(&session.settings) {
-            return Err(Problem(
-                StatusCode::PRECONDITION_FAILED,
-                "Factory settings changed. Restart the dashboard.",
-            ));
+        if !session.settings.is_current() {
+            return Err(SETTINGS_CHANGED);
         }
         let store = Store::open(&session.settings, false).map_err(|_| STORAGE)?;
         action(session, store)
@@ -246,34 +247,36 @@ struct Assignment {
     submission: String,
 }
 
-fn parse_issue(value: &str) -> Api<Issue> {
-    Issue::parse(value).ok_or(Problem(
-        StatusCode::BAD_REQUEST,
-        "Paste a direct HTTPS link to a Jira Cloud ticket or a GitHub issue.",
-    ))
+fn parse_issue(profile: Profile, value: &str) -> Api<Issue> {
+    let message = match profile {
+        Profile::Enterprise => {
+            "Paste a direct HTTPS link to a Jira Cloud ticket or a GitHub issue."
+        }
+        Profile::Experiment => {
+            "Paste a direct HTTPS link to a GitHub issue in a registered personal repository."
+        }
+    };
+    Issue::parse(value).ok_or(Problem(StatusCode::BAD_REQUEST, message))
 }
 
 fn fetch(settings: &Settings, issue: &Issue) -> Api<Requirements> {
-    let message = if issue.url.starts_with("https://github.com/") {
+    let message = if issue.is_github() {
         "Cannot read this GitHub issue. Check the URL, access and gh sign-in."
-    } else if settings.profile == crate::settings::Profile::Experiment {
-        return Err(Problem(
-            StatusCode::BAD_REQUEST,
-            "Use a personal GitHub issue for an experiment.",
-        ));
     } else {
         "Cannot read this Jira ticket. Check the URL, access and twg sign-in."
     };
-    issue
-        .fetch(settings)
-        .map_err(|_| Problem(StatusCode::BAD_GATEWAY, message))
+    issue.fetch(settings).map_err(|error| match error {
+        FetchError::Denied(reason) => Problem(StatusCode::BAD_REQUEST, reason),
+        FetchError::SettingsChanged => SETTINGS_CHANGED,
+        FetchError::Tracker(_) => Problem(StatusCode::BAD_GATEWAY, message),
+    })
 }
 
 async fn fetch_issue(
     State(session): State<Session>,
     Json(value): Json<String>,
 ) -> Api<Json<Requirements>> {
-    let issue = parse_issue(&value)?;
+    let issue = parse_issue(session.settings.profile, &value)?;
     with_store(session, move |session, _| {
         fetch(&session.settings, &issue).map(Json)
     })
@@ -284,7 +287,7 @@ async fn plan(
     State(session): State<Session>,
     Json(input): Json<Assignment>,
 ) -> Api<(StatusCode, Json<Value>)> {
-    let issue = parse_issue(&input.issue)?;
+    let issue = parse_issue(session.settings.profile, &input.issue)?;
     with_store(session, move |session, _| {
         let checkout = session
             .settings
@@ -381,6 +384,9 @@ async fn decision(
             store.stop_revision_request(&plan).map_err(|_| STALE)?;
         } else if plan.state == "pending" {
             decide_plan(&session.settings, &store, &plan, decision).map_err(|_| {
+                if !session.settings.is_current() {
+                    return SETTINGS_CHANGED;
+                }
                 Problem(
                     StatusCode::CONFLICT,
                     "Cannot record this decision. Check the ticket, base commit and checkout. If the ticket changed, request a revised plan.",

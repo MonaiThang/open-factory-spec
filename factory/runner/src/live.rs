@@ -85,6 +85,7 @@ pub fn implement(settings: &Settings, store: &mut Store, plan: &Plan) -> Result<
         evidence: Vec::new(),
         review: None,
     };
+    store.check_experiment_issue(settings, plan.id)?;
     let mut active = store.advance(plan, &tree, &before, &result)?;
     let state = settings.state.join(settings.profile.name());
     unchanged(settings, store, plan, &tree, &active)?;

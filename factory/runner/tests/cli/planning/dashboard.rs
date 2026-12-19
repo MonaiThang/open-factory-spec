@@ -106,9 +106,12 @@ impl Dashboard {
     }
 
     fn assign(&self) -> Value {
+        self.assign_ticket(&github_ticket())
+    }
+
+    fn assign_ticket(&self, url: &str) -> Value {
         let submission = self.get("/api")["submission"].clone();
-        let url = github_ticket();
-        let fetched = self.fetch_issue(&url);
+        let fetched = self.fetch_issue(url);
         let body = json!({
             "repository": "github/acme/demo", "submission": submission,
             "issue": fetched["issue"]["url"], "version": fetched["version"]
@@ -160,25 +163,45 @@ fn install_ticket_tools(fixture: &Fixture) {
     }
 }
 
+fn ticket_fixture(mut settings: Value) -> Fixture {
+    let fixture = Fixture::new();
+    install_ticket_tools(&fixture);
+    settings["executables"] = json!({
+        "gh": fixture.home.join("gh"), "twg": fixture.home.join("twg")
+    });
+    fixture.write_private(
+        &fixture.config.join("settings.yaml"),
+        serde_json::to_vec(&settings).unwrap(),
+    );
+    fixture
+}
+
 fn github_ticket() -> String {
     "https://github.com/acme/demo/issues/62".to_owned()
 }
 
 fn set_github_issue(fixture: &Fixture, title: &str, body: &str) {
+    set_github_issue_at(fixture, &github_ticket(), title, body);
+}
+
+fn set_github_issue_at(fixture: &Fixture, url: &str, title: &str, body: &str) {
     fixture.write_private(
         &fixture.home.join("gh-response"),
-        serde_json::to_vec(&json!({"html_url": github_ticket(), "title": title, "body": body}))
-            .unwrap(),
+        serde_json::to_vec(&json!({"html_url": url, "title": title, "body": body})).unwrap(),
     );
 }
 
 fn set_jira_issue(fixture: &Fixture, url: &str, summary: &str, description: Value) {
+    set_jira_response(
+        fixture,
+        json!({"key": "DEMO-123", "url": url, "summary": summary, "description": description}),
+    );
+}
+
+fn set_jira_response(fixture: &Fixture, data: Value) {
     fixture.write_private(
         &fixture.home.join("twg-response"),
-        serde_json::to_vec(&json!({
-            "data": {"key": "DEMO-123", "url": url, "summary": summary, "description": description}
-        }))
-        .unwrap(),
+        serde_json::to_vec(&json!({"data": data})).unwrap(),
     );
 }
 
@@ -218,6 +241,319 @@ impl Drop for Dashboard {
 fn jira_ticket(scheme: &str) -> String {
     let site = uuid::Uuid::new_v4();
     format!("{scheme}://{site}.atlassian.net/browse/DEMO-123")
+}
+
+#[test]
+fn experiment_fetches_github_issues_only_from_registered_personal_repositories() {
+    let fixture = ticket_fixture(json!({"profile": "experiment"}));
+    let personal = fixture.repo("personal", "demo");
+    let work = fixture.repo("work", "work");
+    fixture.set_repositories(&[work.config()], &[personal.config()]);
+    fixture.init();
+    let work_issue = "https://github.com/acme/work/issues/62";
+    set_github_issue_at(&fixture, work_issue, "Work task", "Work requirements");
+    let dashboard = Dashboard::start(&fixture);
+    let initial = dashboard.get("/api");
+    assert_eq!(initial["repositories"], json!(["github/acme/demo"]));
+
+    let github = "Use a GitHub issue from a repository registered for experiments.";
+    let jira = "Use a personal GitHub issue for an experiment.";
+    let invalid =
+        "Paste a direct HTTPS link to a GitHub issue in a registered personal repository.";
+    for (issue, expected) in [
+        ("https://github.com/acme/demo", invalid),
+        ("https://github.com/acme/demo/pull/62", invalid),
+        (work_issue, github),
+        ("https://github.com/other/demo/issues/62", github),
+        (&jira_ticket("https"), jira),
+        ("https://tickets.example.invalid/jira/browse/DEMO-123", jira),
+        ("https://tickets.example.invalid/browse/DEMO-123", jira),
+    ] {
+        let plan = json!({
+            "repository": "github/acme/demo", "submission": initial["submission"],
+            "issue": issue, "version": "unused"
+        });
+        for (endpoint, input) in [("/api/issue", json!(issue)), ("/api/plan", plan)] {
+            let (status, body) = dashboard.post(endpoint, input);
+            assert_eq!(status, 400, "{endpoint} {issue}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap(),
+                json!({"error": expected})
+            );
+        }
+    }
+    assert!(!fixture.home.join("gh-calls").exists());
+    assert!(!fixture.home.join("twg-calls").exists());
+    assert!(dashboard.get("/api")["runs"].as_array().unwrap().is_empty());
+
+    set_github_issue(&fixture, "Personal task", "Demo requirements");
+    let fetched = dashboard.fetch_issue("https://github.com/Acme/Demo/issues/62");
+    assert_eq!(fetched["title"], "Personal task");
+    assert_eq!(fetched["description"], "Demo requirements");
+}
+
+#[test]
+fn experiment_rechecks_the_issue_checkout_before_calling_github() {
+    let fixture = ticket_fixture(json!({"profile": "experiment"}));
+    let issues = fixture.repo("issues", "demo");
+    fixture.set_repositories(&[], &[issues.config()]);
+    fixture.init();
+    set_github_issue(&fixture, "Personal task", "Demo requirements");
+    let dashboard = Dashboard::start(&fixture);
+    let change_origin = |url: &str| {
+        fixture.git(&issues.path, &["remote", "set-url", "origin", url]);
+    };
+    change_origin("https://github.com/other/demo.git");
+    let (status, body) = dashboard.post("/api/issue", json!(github_ticket()));
+    assert_eq!(status, 400);
+    assert!(body.contains("origin"));
+    assert!(!body.contains("other/demo"));
+    assert!(!fixture.home.join("gh-calls").exists());
+
+    change_origin(&issues.origin());
+    assert_eq!(
+        dashboard.fetch_issue(&github_ticket())["title"],
+        "Personal task"
+    );
+}
+
+#[test]
+fn removing_a_custom_jira_host_during_fetch_discards_the_preview() {
+    let fixture = ticket_fixture(json!({
+        "profile": "enterprise", "jiraHosts": ["tickets.example.invalid"]
+    }));
+    fixture.init();
+    let ticket = "https://tickets.example.invalid/browse/DEMO-123";
+    set_jira_issue(&fixture, ticket, "Private summary", Value::Null);
+    let twg = fixture.home.join("twg");
+    fixture.write_private(
+        &twg,
+        r#"#!/bin/sh
+set -eu
+printf 'profile: enterprise\n' > "$HOME/.config/open-factory/settings.yaml"
+cat "$HOME/twg-response"
+"#,
+    );
+    fs::set_permissions(twg, fs::Permissions::from_mode(0o700)).unwrap();
+    let dashboard = Dashboard::start(&fixture);
+    let (status, body) = dashboard.post("/api/issue", json!(ticket));
+    assert_eq!(status, 412);
+    assert!(!body.contains("Private summary"));
+}
+
+#[test]
+fn removing_the_issue_repository_during_approval_leaves_the_plan_pending() {
+    let fixture = ticket_fixture(json!({"profile": "experiment"}));
+    let target = fixture.repo("checkout", "widget");
+    let issues = fixture.repo("issues", "demo");
+    fixture.set_repositories(&[], &[target.config(), issues.config()]);
+    fixture.init();
+    set_github_issue(&fixture, "Personal task", "Demo requirements");
+    let preview = Dashboard::start(&fixture).fetch_issue(&github_ticket());
+    let id = saved_experiment_plan(&fixture, &target, &preview);
+    let path = format!("/api/runs/{id}");
+    fixture.write_private(
+        &fixture.home.join("target-only"),
+        json!({"enterprise": [], "experiment": [target.config()]}).to_string(),
+    );
+    let gh = fixture.home.join("gh");
+    fixture.write_private(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+cat "$HOME/target-only" > "$HOME/.config/open-factory/repositories.yaml"
+cat "$HOME/gh-response"
+"#,
+    );
+    fs::set_permissions(gh, fs::Permissions::from_mode(0o700)).unwrap();
+    let dashboard = Dashboard::start(&fixture);
+    let pending = dashboard.get(&path);
+    let decision = json!({"version": pending["version"], "decision": "approve"});
+    let (status, _) = dashboard.post(&format!("{path}/decision"), decision);
+    assert_eq!(status, 412);
+    drop(dashboard);
+    let restarted = Dashboard::start(&fixture);
+    assert_eq!(restarted.get(&path)["state"], "pending");
+    assert_eq!(
+        restarted.get("/api")["repositories"],
+        json!(["github/acme/widget"])
+    );
+}
+
+#[test]
+fn experiment_rechecks_the_issue_repository_before_approving_a_saved_plan() {
+    let fixture = ticket_fixture(json!({"profile": "experiment"}));
+    let target = fixture.repo("checkout", "widget");
+    let issues = fixture.repo("issues", "demo");
+    let registered = [target.config(), issues.config()];
+    fixture.set_repositories(&[], &registered);
+    fixture.init();
+    set_github_issue(&fixture, "Personal task", "Demo requirements");
+    let preview = Dashboard::start(&fixture).fetch_issue(&github_ticket());
+    let id = saved_experiment_plan(&fixture, &target, &preview);
+    let path = format!("/api/runs/{id}");
+    let log = fixture.home.join("gh-calls");
+    let before = fs::read_to_string(&log).unwrap();
+
+    fixture.set_repositories(&[], &[target.config()]);
+    let dashboard = Dashboard::start(&fixture);
+    let pending = dashboard.get(&path);
+    assert_eq!(pending["issue"], preview["issue"]);
+    assert_eq!(pending["ticketVersion"], preview["version"]);
+    let decision = json!({"version": pending["version"], "decision": "approve"});
+    let (status, body) = dashboard.post(&format!("{path}/decision"), decision);
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        before,
+        "Fetched a removed repository"
+    );
+    assert_eq!(dashboard.get(&path)["state"], "pending");
+    drop(dashboard);
+
+    fixture.set_repositories(&[], &registered);
+    let restored = Dashboard::start(&fixture);
+    let approved = approve(&restored, &id, &restored.get(&path));
+    assert_eq!(approved["state"], "approved");
+    assert_ne!(fs::read_to_string(&log).unwrap(), before);
+}
+
+// Use a real worktree and a fetched ticket without invoking a live experiment planner.
+fn saved_experiment_plan(fixture: &Fixture, target: &Repo, preview: &Value) -> String {
+    let id = fixture.approved_workflow_in(target, "experiment");
+    let prepared = fixture.cli(["prepare", &id]);
+    assert!(prepared.status.success(), "{}", text(&prepared.stderr));
+    let mut db = rusqlite::Connection::open(fixture.state.join("experiment/runs.sqlite3")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute(
+        "UPDATE plans SET state='pending', decided_at=NULL WHERE run_id=?",
+        [&id],
+    )
+    .unwrap();
+    super::experiment::link_issue(
+        &tx,
+        &id,
+        preview["issue"]["url"].as_str().unwrap(),
+        Some(preview["version"].as_str().unwrap()),
+    );
+    tx.commit().unwrap();
+    id
+}
+
+#[test]
+fn dashboard_fetches_jira_links_only_for_the_configured_custom_host() {
+    let host = "tickets.example.invalid";
+    let fixture = ticket_fixture(json!({"profile": "enterprise", "jiraHosts": [host]}));
+    fixture.init();
+    let ticket = format!("https://{host}/jira/browse/DEMO-123");
+    let returned = format!("https://{host}/browse/DEMO-123");
+    set_jira_response(
+        &fixture,
+        json!([{"key": "DEMO-123", "url": returned, "summary": "Title", "description": null}]),
+    );
+    let dashboard = Dashboard::start(&fixture);
+    let site = uuid::Uuid::new_v4();
+    for unlisted in [
+        format!("other.{host}"),
+        format!("{host}.other"),
+        format!("{site}.atlassian.net.invalid"),
+        format!("extra.{site}.atlassian.net"),
+        format!("{site}.atlassian.com"),
+    ] {
+        let link = format!("https://{unlisted}/browse/DEMO-123");
+        let (status, body) = dashboard.post("/api/issue", json!(link));
+        assert_eq!(status, 400);
+        assert!(body.contains("jiraHosts"));
+        assert!(!body.contains(&unlisted));
+    }
+    assert!(!fixture.home.join("twg-calls").exists());
+
+    let fetched = dashboard.fetch_issue(&ticket);
+    assert_eq!(
+        fetched["issue"],
+        json!({"label": "DEMO-123", "url": ticket})
+    );
+    assert_eq!(fetched["title"], "Title");
+    assert_eq!(
+        fs::read_to_string(fixture.home.join("twg-calls")).unwrap(),
+        format!(
+            "jira workitem get DEMO-123 --site {host} --fields summary,description --output json --output-summary none --timeout-ms 15000\n"
+        )
+    );
+    let root = dashboard.fetch_issue(&returned);
+    assert_eq!(root["issue"]["url"], returned);
+    assert_eq!(root["version"], fetched["version"]);
+    set_jira_issue(&fixture, &ticket, "Title", Value::Null);
+    assert_eq!(dashboard.fetch_issue(&returned), root);
+    assert_eq!(dashboard.fetch_issue(&ticket), fetched);
+}
+
+#[test]
+fn custom_jira_root_link_survives_planning_and_a_change_of_host_settings() {
+    let (mut fixture, repo) = registered_checkout();
+    planner_with_ticket_tools(&mut fixture, &repo, "success");
+    let settings = fixture.config.join("settings.yaml");
+    let original = fs::read(&settings).unwrap();
+    let mut configured: Value = serde_json::from_slice(&original).unwrap();
+    configured["jiraHosts"] = json!(["tickets.example.invalid"]);
+    fixture.write_private(&settings, configured.to_string());
+    let root = "https://tickets.example.invalid/browse/DEMO-123";
+    let alternate = "https://tickets.example.invalid/jira/browse/DEMO-123";
+    set_jira_issue(&fixture, alternate, "Title", Value::Null);
+    let state = Dashboard::start(&fixture).assign_ticket(root);
+    let run = &state["runs"][0];
+    assert_eq!(run["issue"]["url"], root);
+    let prompt = fs::read_to_string(fixture.home.join("prompt")).unwrap();
+    assert!(prompt.contains(root));
+    assert!(!prompt.contains(alternate));
+
+    let id = run["id"].as_str().unwrap();
+    let path = format!("/api/runs/{id}");
+    let log = fixture.home.join("twg-calls");
+    let calls = fs::read(&log).unwrap();
+    fixture.write_private(&settings, original);
+    let dashboard = Dashboard::start(&fixture);
+    let pending = dashboard.get(&path);
+    assert_eq!(pending["issue"]["url"], root);
+    let decision = json!({"version": pending["version"], "decision": "approve"});
+    assert_eq!(dashboard.post(&format!("{path}/decision"), decision).0, 409);
+    assert_eq!(fs::read(&log).unwrap(), calls);
+    drop(dashboard);
+
+    fixture.write_private(&settings, configured.to_string());
+    set_jira_issue(&fixture, root, "Title", Value::Null);
+    let restored = Dashboard::start(&fixture);
+    let approved = approve(&restored, id, &restored.get(&path));
+    assert_eq!(approved["state"], "approved");
+    assert_eq!(approved["issue"]["url"], root);
+}
+
+#[test]
+fn dashboard_rejects_ambiguous_or_mismatched_jira_results() {
+    let fixture = ticket_fixture(json!({"profile": "enterprise"}));
+    fixture.init();
+    let dashboard = Dashboard::start(&fixture);
+    let ticket = jira_ticket("https");
+    let issue = json!({"key": "DEMO-123", "url": ticket, "summary": "Title", "description": null});
+    let mut other_site = issue.clone();
+    other_site["url"] = json!(jira_ticket("https"));
+    let mut other_key = issue.clone();
+    other_key["key"] = json!("KEY-123");
+    let mut other_url = issue.clone();
+    other_url["url"] = json!(ticket.replace("DEMO-123", "KEY-123"));
+    for (case, data) in [
+        ("empty list", json!([])),
+        ("multiple issues", json!([issue, other_site])),
+        ("different site", json!([other_site])),
+        ("different key", json!([other_key])),
+        ("different key in URL", json!([other_url])),
+    ] {
+        set_jira_response(&fixture, data);
+        let (status, body) = dashboard.post("/api/issue", json!(ticket));
+        assert_eq!(status, 502, "{case}: {body}");
+    }
+    set_jira_response(&fixture, json!([issue]));
+    assert_eq!(dashboard.fetch_issue(&ticket)["title"], "Title");
 }
 
 #[test]

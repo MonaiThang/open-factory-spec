@@ -32,6 +32,32 @@ mod experiment;
 const REQUEST: &str = "private request: improve the widget";
 const PLAN: &str = "private final plan: inspect and improve the widget\n";
 
+// Seed a saved first revision without running a live worker.
+fn save_first_live_change(db: &rusqlite::Connection, id: &str, body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let record = db
+        .query_row(
+            "SELECT p.profile, p.digest, p.decided_at, p.checkout, p.repository, p.base, w.path, w.git_dir
+             FROM plans p JOIN worktrees w USING (run_id, revision) WHERE run_id=? AND revision=1",
+            [id],
+            |row| {
+                let field = |i: usize| row.get::<_, String>(i);
+                Ok(json!([
+                    "", field(0)?, id, 1, [field(1)?, field(2)?],
+                    field(3)?, field(4)?, field(5)?, field(6)?, field(7)?, body
+                ]))
+            },
+        )
+        .unwrap();
+    let hash = format!("{:x}", Sha256::digest(record.to_string()));
+    db.execute(
+        "INSERT INTO live_changes (run_id, revision, body, sha256) VALUES (?, 1, ?, ?)",
+        [id, body, &hash],
+    )
+    .unwrap();
+    hash
+}
+
 pub(super) fn planner(fixture: &mut Fixture, repo: &Repo, mode: &str) {
     let executable = fixture.home.join("planner-stub");
     let script = r##"#!/bin/sh

@@ -372,6 +372,21 @@ For enterprise, the optional executable keys are `codex`, `claude`, `acli`,
 `executables` mapping. A successful `init` checks the registered checkouts
 and prepares the database. It does not launch an agent or verify sign-in.
 
+Enterprise keeps its existing Jira host defaults. To allow another Jira
+site, add its exact DNS hostname to the optional top-level `jiraHosts` list
+in private `settings.yaml`. Use hostnames only, without a wildcard, URL,
+path or port. Both `/browse/` and `/jira/browse/` URLs work on configured
+custom sites. The dashboard keeps the path you paste.
+
+```yaml
+jiraHosts:
+  - tickets.example.invalid
+```
+
+Omit `jiraHosts` or use `jiraHosts: []` for the default sites only. Restart
+the dashboard after saving the file. The experiment profile accepts only
+GitHub issues from repositories registered under `experiment`.
+
 ## 4. Check the requested tools
 
 Check only the tools requested for each profile. Private `executables`

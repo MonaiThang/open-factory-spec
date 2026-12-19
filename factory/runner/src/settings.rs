@@ -33,6 +33,8 @@ struct Preferences {
     free_models: serde_yaml_ng::Value,
     #[serde(default, rename = "rovoBillingCloudId")]
     rovo_billing_cloud_id: serde_yaml_ng::Value,
+    #[serde(default, rename = "jiraHosts")]
+    jira_hosts: Vec<String>,
     profile: Profile,
     #[serde(default)]
     executables: serde_yaml_ng::Value,
@@ -60,12 +62,34 @@ pub struct Settings {
     rovo_billing_cloud_id: serde_yaml_ng::Value,
     pub profile: Profile,
     pub state: PathBuf,
+    pub jira_hosts: HashSet<String>,
     executables: serde_yaml_ng::Value,
     checkouts: HashMap<PathBuf, String>,
 }
 
 fn parse_preferences(yaml: &str) -> Result<Preferences> {
-    Ok(serde_yaml_ng::from_value(parse_yaml_mapping(yaml)?)?)
+    const HOSTS: &str = "Set jiraHosts in settings.yaml to a list of exact Jira hostnames without schemes, paths, ports or wildcards. Use [] for no extra sites.";
+    // Keep parser diagnostics private. They can contain the owner's YAML.
+    let document = parse_yaml_mapping(yaml)
+        .context("Check the YAML syntax and duplicate keys in settings.yaml.")?;
+    if let Some(hosts) = document.get("jiraHosts") {
+        ensure!(
+            hosts
+                .as_sequence()
+                .is_some_and(|items| items.iter().all(|item| item.is_string())),
+            HOSTS
+        );
+    }
+    let mut preferences: Preferences = serde_yaml_ng::from_value(document)
+        .context("Check settings.yaml and select enterprise or experiment.")?;
+    for host in &mut preferences.jira_hosts {
+        host.make_ascii_lowercase();
+        ensure!(
+            crate::issue::valid_jira_host(host) && host != "github.com",
+            HOSTS
+        );
+    }
+    Ok(preferences)
 }
 
 fn parse_registry(yaml: &str) -> Result<Registry> {
@@ -126,15 +150,19 @@ fn matches_legacy_unc(current: &Target, saved: &Target) -> bool {
 }
 
 impl Settings {
+    pub fn is_current(&self) -> bool {
+        Self::load().is_ok_and(|current| &current == self)
+    }
+
     pub fn load() -> Result<Self> {
         let (config, state) = private::roots()?;
         let Preferences {
             free_models,
             rovo_billing_cloud_id,
+            jira_hosts,
             profile,
             executables,
-        } = parse_preferences(&private::read_config(&config, "settings.yaml")?)
-            .context("Check settings.yaml and select enterprise or experiment.")?;
+        } = parse_preferences(&private::read_config(&config, "settings.yaml")?)?;
         let registry = parse_registry(&private::read_config(&config, "repositories.yaml")?)
             .context("Provide enterprise and experiment lists in repositories.yaml. Use [] for an unused profile.")?;
 
@@ -191,6 +219,7 @@ impl Settings {
         Ok(Self {
             free_models,
             rovo_billing_cloud_id,
+            jira_hosts: jira_hosts.into_iter().collect(),
             profile,
             state,
             executables,
@@ -369,6 +398,28 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jira_hosts_are_exact_dns_names() {
+        let settings =
+            parse_preferences("profile: enterprise\njiraHosts: [Tickets.Example.Invalid]").unwrap();
+        assert_eq!(settings.jira_hosts, ["tickets.example.invalid"]);
+        for host in [
+            "*.example.invalid",
+            "https://tickets.example.invalid",
+            "user@tickets.example.invalid",
+            "tickets.example.invalid:443",
+            "tickets.example.invalid/jira",
+            "tickets..invalid",
+            "tickets.example.invalid.",
+            "-tickets.example.invalid",
+            "127.0.0.1",
+            "github.com",
+        ] {
+            let yaml = format!("profile: enterprise\njiraHosts: ['{host}']");
+            assert!(parse_preferences(&yaml).is_err(), "{host}");
+        }
+    }
 
     #[test]
     fn legacy_unc_checkout_identity_is_independent_of_head() {

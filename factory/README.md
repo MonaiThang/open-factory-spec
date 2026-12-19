@@ -76,10 +76,20 @@ implementation.
 
 ### Use a ticket as the task
 
-Paste a link such as `https://<site>.atlassian.net/browse/DEMO-123` or
-`https://github.com/example/widget-service/issues/123`. Every new dashboard
-task needs a ticket. Sign in to the relevant [tracker CLI](SETUP.md#4-check-the-requested-tools)
-on this machine. Use only personal GitHub issues for experiments.
+Paste a direct link such as `https://<site>.atlassian.net/browse/DEMO-123`
+or `https://github.com/acme/demo/issues/123`. Every new dashboard task needs
+a ticket. Sign in to the relevant [tracker CLI](SETUP.md#4-check-the-requested-tools)
+on this machine. For a custom Jira site, add its exact hostname to
+[`jiraHosts` in your private settings](SETUP.md#record-the-selected-profile)
+and restart the enterprise dashboard.
+
+In the experiment profile, the issue must belong to a GitHub repository
+registered under that profile. Its local checkout must still have a Git
+origin matching the registered owner and repository name, ignoring case.
+The runner checks this before and after fetching and before each agent
+attempt, including for older reference-only links.
+If a repository is missing before an attempt starts, restore its registration
+and retry. An attempt that has already started cannot be replayed.
 
 The title and description define the work. Put acceptance criteria in the
 description. Comments, attachments and separate custom fields are outside
@@ -96,7 +106,8 @@ If the tracker is unavailable, retry after restoring access.
 The dashboard reads tickets without posting comments or changing status.
 It saves the link and a digest of the requirements for each revision.
 Plans, decisions and execution records remain private to this machine.
-Earlier link-only runs and terminal file intake keep their existing behaviour.
+Earlier link-only runs use the URL as a reference without fetching the ticket.
+Terminal file intake keeps its existing behaviour.
 The terminal delivery proposal still requires a Jira-style ticket ID.
 
 ### Reopen the dashboard
